@@ -31,8 +31,9 @@ export function MobileNav({ activePage, onNavigate }: MobileNavProps) {
   return (
     <nav
       aria-label="Mobile navigation"
-      className="lg:hidden fixed bottom-0 inset-x-0 z-30 h-[58px] bg-white/95 dark:bg-[#101526]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-white/10 grid grid-cols-4 px-2"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-30 tf-safe-bottom tf-safe-x bg-white/95 dark:bg-[#101526]/95 backdrop-blur-md border-t border-slate-200/80 dark:border-white/10"
     >
+      <div className="h-[58px] grid grid-cols-4 px-2">
       {NAV_ITEMS.map(({ id, icon: Icon }) => {
         const isActive = activePage === id;
         return (
@@ -54,6 +55,7 @@ export function MobileNav({ activePage, onNavigate }: MobileNavProps) {
           </button>
         );
       })}
+      </div>
     </nav>
   );
 }

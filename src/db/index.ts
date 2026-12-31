@@ -12,6 +12,7 @@ export {
   STORE_NAMES,
   applySchemaMigrations,
   buildMigratedBaselineSchedule,
+  type StoreName,
 } from './schema';
 export type {
   AppSettingsRecord,
@@ -29,7 +30,9 @@ export type {
   OfficeAttendanceRecord,
   OfficeScheduleVersion,
   RecordType,
+  ReminderPreferences,
   SchemaMetaRecord,
+  SessionOrigin,
   SessionRecordStatus,
   WfhAttendanceRecord,
 } from './types';

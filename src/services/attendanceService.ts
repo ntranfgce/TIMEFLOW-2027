@@ -7,21 +7,30 @@ import {
   type DayMarkerRecord,
   type OfficeAttendanceRecord,
   type OfficeScheduleVersion,
+  type ReminderPreferences,
   type WfhAttendanceRecord,
 } from '../db';
+import {
+  DEFAULT_OFFICE_SCHEDULE,
+  DEFAULT_WORKING_DAYS,
+} from '../types/navigation';
 import { calculateOfficeRecord } from '../utils/attendanceCalc';
+import { DEFAULT_REMINDER_PREFERENCES } from '../utils/reminders';
 import {
   planScheduleChange,
   resolveScheduleForDate,
   sortSchedulesByEffectiveDate,
   type ScheduleDraftInput,
 } from '../utils/scheduleResolver';
+import { findSessionOverlapsForCandidate } from '../utils/sessionValidation';
 import { getVietnamDateKey } from '../utils/vietnamTime';
 
 export type AttendanceServiceErrorCode =
   | 'DB_ERROR'
   | 'DUPLICATE_ACTIVE_SESSION'
   | 'EXISTING_DAILY_SESSION'
+  | 'DUPLICATE_SESSION_ID'
+  | 'SESSION_OVERLAP'
   | 'RECORD_NOT_FOUND'
   | 'ALREADY_CHECKED_OUT'
   | 'INVALID_TIME_RANGE'
@@ -224,6 +233,44 @@ export async function saveOfficeScheduleVersion(
   }
 }
 
+function readBothAttendanceStoresInTx(
+  tx: IDBTransaction,
+  onLoaded: (
+    officeRecords: OfficeAttendanceRecord[],
+    wfhRecords: WfhAttendanceRecord[],
+  ) => void,
+  onError: (err: unknown) => void,
+): void {
+  let officeDone = false;
+  let wfhDone = false;
+  let officeList: OfficeAttendanceRecord[] = [];
+  let wfhList: WfhAttendanceRecord[] = [];
+
+  const maybeFinish = () => {
+    if (officeDone && wfhDone) {
+      onLoaded(officeList, wfhList);
+    }
+  };
+
+  const officeReq = tx.objectStore(STORE_NAMES.officeRecords).getAll();
+  officeReq.onerror = () =>
+    onError(officeReq.error ?? new Error('Failed reading Office records.'));
+  officeReq.onsuccess = () => {
+    officeList = (officeReq.result as OfficeAttendanceRecord[] | undefined) ?? [];
+    officeDone = true;
+    maybeFinish();
+  };
+
+  const wfhReq = tx.objectStore(STORE_NAMES.wfhRecords).getAll();
+  wfhReq.onerror = () =>
+    onError(wfhReq.error ?? new Error('Failed reading WFH records.'));
+  wfhReq.onsuccess = () => {
+    wfhList = (wfhReq.result as WfhAttendanceRecord[] | undefined) ?? [];
+    wfhDone = true;
+    maybeFinish();
+  };
+}
+
 export async function officeCheckIn(
   checkInUtcIso: string,
   note = '',
@@ -233,45 +280,75 @@ export async function officeCheckIn(
     return fail('DB_ERROR', dbRes.error.message, dbRes.error);
   }
 
+  const checkInMs = Date.parse(checkInUtcIso);
+  if (Number.isNaN(checkInMs)) {
+    return fail('INVALID_TIME_RANGE', 'Invalid Check In timestamp.');
+  }
+
   try {
-    const all = await getAllFromStore<OfficeAttendanceRecord>(
-      dbRes.db,
-      STORE_NAMES.officeRecords,
+    return await new Promise<ServiceResult<OfficeAttendanceRecord>>(
+      (resolve, reject) => {
+        const tx = dbRes.db.transaction(
+          [STORE_NAMES.officeRecords, STORE_NAMES.wfhRecords],
+          'readwrite',
+        );
+        let result: ServiceResult<OfficeAttendanceRecord> | null = null;
+
+        readBothAttendanceStoresInTx(
+          tx,
+          (officeAll, wfhAll) => {
+            const active = officeAll.find((r) => r.checkOutAt === null);
+            if (active) {
+              result = fail(
+                'DUPLICATE_ACTIVE_SESSION',
+                `An active Office session already exists (${active.businessDate}).`,
+              );
+              return;
+            }
+
+            const overlaps = findSessionOverlapsForCandidate(
+              { recordType: 'office', checkInAt: checkInUtcIso, checkOutAt: null },
+              officeAll,
+              wfhAll,
+              { referenceNowMs: checkInMs },
+            );
+            if (overlaps.length > 0) {
+              result = fail(
+                'SESSION_OVERLAP',
+                `Check In overlaps an existing ${overlaps[0].conflictingRecordType} session (${overlaps[0].conflictingBusinessDate}).`,
+              );
+              return;
+            }
+
+            const now = new Date().toISOString();
+            const record: OfficeAttendanceRecord = {
+              id: makeId('off'),
+              recordType: 'office',
+              businessDate: getVietnamDateKey(checkInUtcIso),
+              checkInAt: checkInUtcIso,
+              checkOutAt: null,
+              status: 'working',
+              note: note.trim(),
+              origin: 'live',
+              createdAt: now,
+              updatedAt: now,
+              correctionHistory: [],
+            };
+
+            tx.objectStore(STORE_NAMES.officeRecords).put(record);
+            result = { ok: true, data: record };
+          },
+          reject,
+        );
+
+        tx.oncomplete = () =>
+          resolve(result ?? fail('DB_ERROR', 'Failed to save Office Check In.'));
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('Failed to save Office Check In.'));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Aborted Office Check In.'));
+      },
     );
-
-    const active = all.find((r) => r.checkOutAt === null);
-    if (active) {
-      return fail(
-        'DUPLICATE_ACTIVE_SESSION',
-        `An active Office session already exists (${active.businessDate}).`,
-      );
-    }
-
-    const businessDate = getVietnamDateKey(checkInUtcIso);
-    const sameDay = all.find((r) => r.businessDate === businessDate);
-    if (sameDay) {
-      return fail(
-        'EXISTING_DAILY_SESSION',
-        `An Office session already exists for ${businessDate}.`,
-      );
-    }
-
-    const now = new Date().toISOString();
-    const record: OfficeAttendanceRecord = {
-      id: makeId('off'),
-      recordType: 'office',
-      businessDate,
-      checkInAt: checkInUtcIso,
-      checkOutAt: null,
-      status: 'working',
-      note: note.trim(),
-      createdAt: now,
-      updatedAt: now,
-      correctionHistory: [],
-    };
-
-    await putInStore(dbRes.db, STORE_NAMES.officeRecords, record);
-    return { ok: true, data: record };
   } catch (err) {
     return fail('DB_ERROR', 'Failed to save Office Check In.', err);
   }
@@ -287,35 +364,83 @@ export async function officeCheckOut(
     return fail('DB_ERROR', dbRes.error.message, dbRes.error);
   }
 
+  const checkOutMs = Date.parse(checkOutUtcIso);
+  if (Number.isNaN(checkOutMs)) {
+    return fail('INVALID_TIME_RANGE', 'Invalid Check Out timestamp.');
+  }
+
   try {
-    const existing = await getByKey<OfficeAttendanceRecord>(
-      dbRes.db,
-      STORE_NAMES.officeRecords,
-      recordId,
+    return await new Promise<ServiceResult<OfficeAttendanceRecord>>(
+      (resolve, reject) => {
+        const tx = dbRes.db.transaction(
+          [STORE_NAMES.officeRecords, STORE_NAMES.wfhRecords],
+          'readwrite',
+        );
+        let result: ServiceResult<OfficeAttendanceRecord> | null = null;
+
+        readBothAttendanceStoresInTx(
+          tx,
+          (officeAll, wfhAll) => {
+            const existing = officeAll.find((r) => r.id === recordId);
+            if (!existing) {
+              result = fail('RECORD_NOT_FOUND', 'Office record not found.');
+              return;
+            }
+            if (existing.checkOutAt !== null) {
+              result = fail(
+                'ALREADY_CHECKED_OUT',
+                'This Office session is already completed.',
+              );
+              return;
+            }
+            if (checkOutMs <= Date.parse(existing.checkInAt)) {
+              result = fail(
+                'INVALID_TIME_RANGE',
+                'Check Out time must be later than Check In time.',
+              );
+              return;
+            }
+
+            const overlaps = findSessionOverlapsForCandidate(
+              {
+                recordType: 'office',
+                checkInAt: existing.checkInAt,
+                checkOutAt: checkOutUtcIso,
+              },
+              officeAll,
+              wfhAll,
+              { excludeRecordId: existing.id },
+            );
+            if (overlaps.length > 0) {
+              result = fail(
+                'SESSION_OVERLAP',
+                `Check Out overlaps an existing ${overlaps[0].conflictingRecordType} session (${overlaps[0].conflictingBusinessDate}).`,
+              );
+              return;
+            }
+
+            const updated: OfficeAttendanceRecord = {
+              ...existing,
+              checkOutAt: checkOutUtcIso,
+              status: 'completed',
+              note: note !== undefined ? note.trim() : existing.note,
+              updatedAt: new Date().toISOString(),
+            };
+
+            tx.objectStore(STORE_NAMES.officeRecords).put(updated);
+            result = { ok: true, data: updated };
+          },
+          reject,
+        );
+
+        tx.oncomplete = () =>
+          resolve(result ?? fail('DB_ERROR', 'Failed to save Office Check Out.'));
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('Failed to save Office Check Out.'));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Aborted Office Check Out.'));
+      },
     );
-    if (!existing) {
-      return fail('RECORD_NOT_FOUND', 'Office record not found.');
-    }
-    if (existing.checkOutAt !== null) {
-      return fail('ALREADY_CHECKED_OUT', 'This Office session is already completed.');
-    }
-    if (Date.parse(checkOutUtcIso) <= Date.parse(existing.checkInAt)) {
-      return fail(
-        'INVALID_TIME_RANGE',
-        'Check Out time must be later than Check In time.',
-      );
-    }
-
-    const updated: OfficeAttendanceRecord = {
-      ...existing,
-      checkOutAt: checkOutUtcIso,
-      status: 'completed',
-      note: note !== undefined ? note.trim() : existing.note,
-      updatedAt: new Date().toISOString(),
-    };
-
-    await putInStore(dbRes.db, STORE_NAMES.officeRecords, updated);
-    return { ok: true, data: updated };
   } catch (err) {
     return fail('DB_ERROR', 'Failed to save Office Check Out.', err);
   }
@@ -330,36 +455,75 @@ export async function wfhCheckIn(
     return fail('DB_ERROR', dbRes.error.message, dbRes.error);
   }
 
+  const checkInMs = Date.parse(checkInUtcIso);
+  if (Number.isNaN(checkInMs)) {
+    return fail('INVALID_TIME_RANGE', 'Invalid Check In timestamp.');
+  }
+
   try {
-    const all = await getAllFromStore<WfhAttendanceRecord>(
-      dbRes.db,
-      STORE_NAMES.wfhRecords,
+    return await new Promise<ServiceResult<WfhAttendanceRecord>>(
+      (resolve, reject) => {
+        const tx = dbRes.db.transaction(
+          [STORE_NAMES.officeRecords, STORE_NAMES.wfhRecords],
+          'readwrite',
+        );
+        let result: ServiceResult<WfhAttendanceRecord> | null = null;
+
+        readBothAttendanceStoresInTx(
+          tx,
+          (officeAll, wfhAll) => {
+            const active = wfhAll.find((r) => r.checkOutAt === null);
+            if (active) {
+              result = fail(
+                'DUPLICATE_ACTIVE_SESSION',
+                `An active WFH session already exists (${active.businessDate}).`,
+              );
+              return;
+            }
+
+            const overlaps = findSessionOverlapsForCandidate(
+              { recordType: 'wfh', checkInAt: checkInUtcIso, checkOutAt: null },
+              officeAll,
+              wfhAll,
+              { referenceNowMs: checkInMs },
+            );
+            if (overlaps.length > 0) {
+              result = fail(
+                'SESSION_OVERLAP',
+                `Check In overlaps an existing ${overlaps[0].conflictingRecordType} session (${overlaps[0].conflictingBusinessDate}).`,
+              );
+              return;
+            }
+
+            const now = new Date().toISOString();
+            const record: WfhAttendanceRecord = {
+              id: makeId('wfh'),
+              recordType: 'wfh',
+              businessDate: getVietnamDateKey(checkInUtcIso),
+              checkInAt: checkInUtcIso,
+              checkOutAt: null,
+              status: 'working',
+              note: note.trim(),
+              origin: 'live',
+              createdAt: now,
+              updatedAt: now,
+              correctionHistory: [],
+            };
+
+            tx.objectStore(STORE_NAMES.wfhRecords).put(record);
+            result = { ok: true, data: record };
+          },
+          reject,
+        );
+
+        tx.oncomplete = () =>
+          resolve(result ?? fail('DB_ERROR', 'Failed to save WFH Check In.'));
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('Failed to save WFH Check In.'));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Aborted WFH Check In.'));
+      },
     );
-
-    const active = all.find((r) => r.checkOutAt === null);
-    if (active) {
-      return fail(
-        'DUPLICATE_ACTIVE_SESSION',
-        `An active WFH session already exists (${active.businessDate}).`,
-      );
-    }
-
-    const now = new Date().toISOString();
-    const record: WfhAttendanceRecord = {
-      id: makeId('wfh'),
-      recordType: 'wfh',
-      businessDate: getVietnamDateKey(checkInUtcIso),
-      checkInAt: checkInUtcIso,
-      checkOutAt: null,
-      status: 'working',
-      note: note.trim(),
-      createdAt: now,
-      updatedAt: now,
-      correctionHistory: [],
-    };
-
-    await putInStore(dbRes.db, STORE_NAMES.wfhRecords, record);
-    return { ok: true, data: record };
   } catch (err) {
     return fail('DB_ERROR', 'Failed to save WFH Check In.', err);
   }
@@ -375,37 +539,276 @@ export async function wfhCheckOut(
     return fail('DB_ERROR', dbRes.error.message, dbRes.error);
   }
 
+  const checkOutMs = Date.parse(checkOutUtcIso);
+  if (Number.isNaN(checkOutMs)) {
+    return fail('INVALID_TIME_RANGE', 'Invalid Check Out timestamp.');
+  }
+
   try {
-    const existing = await getByKey<WfhAttendanceRecord>(
-      dbRes.db,
-      STORE_NAMES.wfhRecords,
-      recordId,
+    return await new Promise<ServiceResult<WfhAttendanceRecord>>(
+      (resolve, reject) => {
+        const tx = dbRes.db.transaction(
+          [STORE_NAMES.officeRecords, STORE_NAMES.wfhRecords],
+          'readwrite',
+        );
+        let result: ServiceResult<WfhAttendanceRecord> | null = null;
+
+        readBothAttendanceStoresInTx(
+          tx,
+          (officeAll, wfhAll) => {
+            const existing = wfhAll.find((r) => r.id === recordId);
+            if (!existing) {
+              result = fail('RECORD_NOT_FOUND', 'WFH record not found.');
+              return;
+            }
+            if (existing.checkOutAt !== null) {
+              result = fail(
+                'ALREADY_CHECKED_OUT',
+                'This WFH session is already completed.',
+              );
+              return;
+            }
+            if (checkOutMs <= Date.parse(existing.checkInAt)) {
+              result = fail(
+                'INVALID_TIME_RANGE',
+                'Check Out time must be later than Check In time.',
+              );
+              return;
+            }
+
+            const overlaps = findSessionOverlapsForCandidate(
+              {
+                recordType: 'wfh',
+                checkInAt: existing.checkInAt,
+                checkOutAt: checkOutUtcIso,
+              },
+              officeAll,
+              wfhAll,
+              { excludeRecordId: existing.id },
+            );
+            if (overlaps.length > 0) {
+              result = fail(
+                'SESSION_OVERLAP',
+                `Check Out overlaps an existing ${overlaps[0].conflictingRecordType} session (${overlaps[0].conflictingBusinessDate}).`,
+              );
+              return;
+            }
+
+            const updated: WfhAttendanceRecord = {
+              ...existing,
+              checkOutAt: checkOutUtcIso,
+              status: 'completed',
+              note: note !== undefined ? note.trim() : existing.note,
+              updatedAt: new Date().toISOString(),
+            };
+
+            tx.objectStore(STORE_NAMES.wfhRecords).put(updated);
+            result = { ok: true, data: updated };
+          },
+          reject,
+        );
+
+        tx.oncomplete = () =>
+          resolve(result ?? fail('DB_ERROR', 'Failed to save WFH Check Out.'));
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('Failed to save WFH Check Out.'));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Aborted WFH Check Out.'));
+      },
     );
-    if (!existing) {
-      return fail('RECORD_NOT_FOUND', 'WFH record not found.');
-    }
-    if (existing.checkOutAt !== null) {
-      return fail('ALREADY_CHECKED_OUT', 'This WFH session is already completed.');
-    }
-    if (Date.parse(checkOutUtcIso) <= Date.parse(existing.checkInAt)) {
-      return fail(
-        'INVALID_TIME_RANGE',
-        'Check Out time must be later than Check In time.',
-      );
-    }
-
-    const updated: WfhAttendanceRecord = {
-      ...existing,
-      checkOutAt: checkOutUtcIso,
-      status: 'completed',
-      note: note !== undefined ? note.trim() : existing.note,
-      updatedAt: new Date().toISOString(),
-    };
-
-    await putInStore(dbRes.db, STORE_NAMES.wfhRecords, updated);
-    return { ok: true, data: updated };
   } catch (err) {
     return fail('DB_ERROR', 'Failed to save WFH Check Out.', err);
+  }
+}
+
+export interface ManualSessionInput {
+  checkInAt: string;
+  checkOutAt: string;
+  note?: string;
+  id?: string;
+}
+
+export async function addManualOfficeSession(
+  input: ManualSessionInput,
+  referenceNowMs = Date.now(),
+): Promise<ServiceResult<OfficeAttendanceRecord>> {
+  const dbRes = await requireDatabase();
+  if (!dbRes.ok) {
+    return fail('DB_ERROR', dbRes.error.message, dbRes.error);
+  }
+
+  const inMs = Date.parse(input.checkInAt);
+  const outMs = Date.parse(input.checkOutAt);
+  if (Number.isNaN(inMs) || Number.isNaN(outMs) || outMs <= inMs) {
+    return fail(
+      'INVALID_TIME_RANGE',
+      'Check Out time must be strictly later than Check In time.',
+    );
+  }
+
+  try {
+    return await new Promise<ServiceResult<OfficeAttendanceRecord>>(
+      (resolve, reject) => {
+        const tx = dbRes.db.transaction(
+          [STORE_NAMES.officeRecords, STORE_NAMES.wfhRecords],
+          'readwrite',
+        );
+        let result: ServiceResult<OfficeAttendanceRecord> | null = null;
+
+        readBothAttendanceStoresInTx(
+          tx,
+          (officeAll, wfhAll) => {
+            const candidateId = input.id?.trim() || makeId('off');
+            if (officeAll.some((r) => r.id === candidateId)) {
+              result = fail(
+                'DUPLICATE_SESSION_ID',
+                `An Office session with ID ${candidateId} already exists.`,
+              );
+              return;
+            }
+
+            const overlaps = findSessionOverlapsForCandidate(
+              {
+                recordType: 'office',
+                checkInAt: input.checkInAt,
+                checkOutAt: input.checkOutAt,
+              },
+              officeAll,
+              wfhAll,
+              { referenceNowMs },
+            );
+            if (overlaps.length > 0) {
+              result = fail(
+                'SESSION_OVERLAP',
+                `Session overlaps an existing ${overlaps[0].conflictingRecordType} session on ${overlaps[0].conflictingBusinessDate}.`,
+              );
+              return;
+            }
+
+            const now = new Date().toISOString();
+            const record: OfficeAttendanceRecord = {
+              id: candidateId,
+              recordType: 'office',
+              businessDate: getVietnamDateKey(input.checkInAt),
+              checkInAt: input.checkInAt,
+              checkOutAt: input.checkOutAt,
+              status: 'completed',
+              note: (input.note ?? '').trim(),
+              origin: 'manual_addition',
+              createdAt: now,
+              updatedAt: now,
+              correctionHistory: [],
+            };
+
+            tx.objectStore(STORE_NAMES.officeRecords).put(record);
+            result = { ok: true, data: record };
+          },
+          reject,
+        );
+
+        tx.oncomplete = () =>
+          resolve(
+            result ?? fail('DB_ERROR', 'Failed to add manual Office session.'),
+          );
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('Failed to add manual Office session.'));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Aborted manual Office session.'));
+      },
+    );
+  } catch (err) {
+    return fail('DB_ERROR', 'Failed to add manual Office session.', err);
+  }
+}
+
+export async function addManualWfhSession(
+  input: ManualSessionInput,
+  referenceNowMs = Date.now(),
+): Promise<ServiceResult<WfhAttendanceRecord>> {
+  const dbRes = await requireDatabase();
+  if (!dbRes.ok) {
+    return fail('DB_ERROR', dbRes.error.message, dbRes.error);
+  }
+
+  const inMs = Date.parse(input.checkInAt);
+  const outMs = Date.parse(input.checkOutAt);
+  if (Number.isNaN(inMs) || Number.isNaN(outMs) || outMs <= inMs) {
+    return fail(
+      'INVALID_TIME_RANGE',
+      'Check Out time must be strictly later than Check In time.',
+    );
+  }
+
+  try {
+    return await new Promise<ServiceResult<WfhAttendanceRecord>>(
+      (resolve, reject) => {
+        const tx = dbRes.db.transaction(
+          [STORE_NAMES.officeRecords, STORE_NAMES.wfhRecords],
+          'readwrite',
+        );
+        let result: ServiceResult<WfhAttendanceRecord> | null = null;
+
+        readBothAttendanceStoresInTx(
+          tx,
+          (officeAll, wfhAll) => {
+            const candidateId = input.id?.trim() || makeId('wfh');
+            if (wfhAll.some((r) => r.id === candidateId)) {
+              result = fail(
+                'DUPLICATE_SESSION_ID',
+                `A WFH session with ID ${candidateId} already exists.`,
+              );
+              return;
+            }
+
+            const overlaps = findSessionOverlapsForCandidate(
+              {
+                recordType: 'wfh',
+                checkInAt: input.checkInAt,
+                checkOutAt: input.checkOutAt,
+              },
+              officeAll,
+              wfhAll,
+              { referenceNowMs },
+            );
+            if (overlaps.length > 0) {
+              result = fail(
+                'SESSION_OVERLAP',
+                `Session overlaps an existing ${overlaps[0].conflictingRecordType} session on ${overlaps[0].conflictingBusinessDate}.`,
+              );
+              return;
+            }
+
+            const now = new Date().toISOString();
+            const record: WfhAttendanceRecord = {
+              id: candidateId,
+              recordType: 'wfh',
+              businessDate: getVietnamDateKey(input.checkInAt),
+              checkInAt: input.checkInAt,
+              checkOutAt: input.checkOutAt,
+              status: 'completed',
+              note: (input.note ?? '').trim(),
+              origin: 'manual_addition',
+              createdAt: now,
+              updatedAt: now,
+              correctionHistory: [],
+            };
+
+            tx.objectStore(STORE_NAMES.wfhRecords).put(record);
+            result = { ok: true, data: record };
+          },
+          reject,
+        );
+
+        tx.oncomplete = () =>
+          resolve(result ?? fail('DB_ERROR', 'Failed to add manual WFH session.'));
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('Failed to add manual WFH session.'));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Aborted manual WFH session.'));
+      },
+    );
+  } catch (err) {
+    return fail('DB_ERROR', 'Failed to add manual WFH session.', err);
   }
 }
 
@@ -419,15 +822,18 @@ export interface RecordCorrectionInput {
 export async function correctOfficeRecord(
   recordId: string,
   input: RecordCorrectionInput,
+  referenceNowMs = Date.now(),
 ): Promise<ServiceResult<OfficeAttendanceRecord>> {
   const dbRes = await requireDatabase();
   if (!dbRes.ok) {
     return fail('DB_ERROR', dbRes.error.message, dbRes.error);
   }
 
+  const inMs = Date.parse(input.checkInAt);
+  const outMs = input.checkOutAt !== null ? Date.parse(input.checkOutAt) : null;
   if (
-    input.checkOutAt !== null &&
-    Date.parse(input.checkOutAt) <= Date.parse(input.checkInAt)
+    Number.isNaN(inMs) ||
+    (outMs !== null && (Number.isNaN(outMs) || outMs <= inMs))
   ) {
     return fail(
       'INVALID_TIME_RANGE',
@@ -436,25 +842,42 @@ export async function correctOfficeRecord(
   }
 
   try {
-    const outcome = await new Promise<ServiceResult<OfficeAttendanceRecord>>(
+    return await new Promise<ServiceResult<OfficeAttendanceRecord>>(
       (resolve, reject) => {
-        const tx = dbRes.db.transaction(STORE_NAMES.officeRecords, 'readwrite');
-        const store = tx.objectStore(STORE_NAMES.officeRecords);
+        const tx = dbRes.db.transaction(
+          [STORE_NAMES.officeRecords, STORE_NAMES.wfhRecords],
+          'readwrite',
+        );
         let result: ServiceResult<OfficeAttendanceRecord> | null = null;
 
-        const getReq = store.get(recordId);
-        getReq.onerror = () =>
-          reject(getReq.error ?? new Error('Failed reading Office record.'));
-        getReq.onsuccess = () => {
-          const existing = getReq.result as OfficeAttendanceRecord | undefined;
-          if (!existing) {
-            result = fail('RECORD_NOT_FOUND', 'Office record not found.');
-            return;
-          }
+        readBothAttendanceStoresInTx(
+          tx,
+          (officeAll, wfhAll) => {
+            const existing = officeAll.find((r) => r.id === recordId);
+            if (!existing) {
+              result = fail('RECORD_NOT_FOUND', 'Office record not found.');
+              return;
+            }
 
-          const newBusinessDate = getVietnamDateKey(input.checkInAt);
+            const overlaps = findSessionOverlapsForCandidate(
+              {
+                recordType: 'office',
+                checkInAt: input.checkInAt,
+                checkOutAt: input.checkOutAt,
+              },
+              officeAll,
+              wfhAll,
+              { excludeRecordId: existing.id, referenceNowMs },
+            );
+            if (overlaps.length > 0) {
+              result = fail(
+                'SESSION_OVERLAP',
+                `Corrected time overlaps an existing ${overlaps[0].conflictingRecordType} session on ${overlaps[0].conflictingBusinessDate}.`,
+              );
+              return;
+            }
 
-          const applyUpdate = () => {
+            const newBusinessDate = getVietnamDateKey(input.checkInAt);
             const now = new Date().toISOString();
             const auditEntry: CorrectionAuditEntry = {
               id: makeId('cor'),
@@ -479,46 +902,22 @@ export async function correctOfficeRecord(
               correctionHistory: [...existing.correctionHistory, auditEntry],
             };
 
-            store.put(updated);
+            tx.objectStore(STORE_NAMES.officeRecords).put(updated);
             result = { ok: true, data: updated };
-          };
-
-          if (newBusinessDate !== existing.businessDate) {
-            const byDateIdx = store.index('by_date');
-            const collisionReq = byDateIdx.get(newBusinessDate);
-            collisionReq.onerror = () =>
-              reject(
-                collisionReq.error ??
-                  new Error('Failed checking Office daily uniqueness.'),
-              );
-            collisionReq.onsuccess = () => {
-              const conflict = collisionReq.result as
-                | OfficeAttendanceRecord
-                | undefined;
-              if (conflict && conflict.id !== existing.id) {
-                result = fail(
-                  'EXISTING_DAILY_SESSION',
-                  `An Office session already exists for ${newBusinessDate}.`,
-                );
-                return;
-              }
-              applyUpdate();
-            };
-          } else {
-            applyUpdate();
-          }
-        };
+          },
+          reject,
+        );
 
         tx.oncomplete = () =>
-          resolve(result ?? fail('DB_ERROR', 'Failed to apply Office record correction.'));
+          resolve(
+            result ?? fail('DB_ERROR', 'Failed to apply Office record correction.'),
+          );
         tx.onerror = () =>
           reject(tx.error ?? new Error('Failed to apply Office record correction.'));
         tx.onabort = () =>
           reject(tx.error ?? new Error('Aborted Office record correction.'));
       },
     );
-
-    return outcome;
   } catch (err) {
     return fail('DB_ERROR', 'Failed to apply Office record correction.', err);
   }
@@ -527,15 +926,18 @@ export async function correctOfficeRecord(
 export async function correctWfhRecord(
   recordId: string,
   input: RecordCorrectionInput,
+  referenceNowMs = Date.now(),
 ): Promise<ServiceResult<WfhAttendanceRecord>> {
   const dbRes = await requireDatabase();
   if (!dbRes.ok) {
     return fail('DB_ERROR', dbRes.error.message, dbRes.error);
   }
 
+  const inMs = Date.parse(input.checkInAt);
+  const outMs = input.checkOutAt !== null ? Date.parse(input.checkOutAt) : null;
   if (
-    input.checkOutAt !== null &&
-    Date.parse(input.checkOutAt) <= Date.parse(input.checkInAt)
+    Number.isNaN(inMs) ||
+    (outMs !== null && (Number.isNaN(outMs) || outMs <= inMs))
   ) {
     return fail(
       'INVALID_TIME_RANGE',
@@ -544,43 +946,83 @@ export async function correctWfhRecord(
   }
 
   try {
-    const existing = await getByKey<WfhAttendanceRecord>(
-      dbRes.db,
-      STORE_NAMES.wfhRecords,
-      recordId,
+    return await new Promise<ServiceResult<WfhAttendanceRecord>>(
+      (resolve, reject) => {
+        const tx = dbRes.db.transaction(
+          [STORE_NAMES.officeRecords, STORE_NAMES.wfhRecords],
+          'readwrite',
+        );
+        let result: ServiceResult<WfhAttendanceRecord> | null = null;
+
+        readBothAttendanceStoresInTx(
+          tx,
+          (officeAll, wfhAll) => {
+            const existing = wfhAll.find((r) => r.id === recordId);
+            if (!existing) {
+              result = fail('RECORD_NOT_FOUND', 'WFH record not found.');
+              return;
+            }
+
+            const overlaps = findSessionOverlapsForCandidate(
+              {
+                recordType: 'wfh',
+                checkInAt: input.checkInAt,
+                checkOutAt: input.checkOutAt,
+              },
+              officeAll,
+              wfhAll,
+              { excludeRecordId: existing.id, referenceNowMs },
+            );
+            if (overlaps.length > 0) {
+              result = fail(
+                'SESSION_OVERLAP',
+                `Corrected time overlaps an existing ${overlaps[0].conflictingRecordType} session on ${overlaps[0].conflictingBusinessDate}.`,
+              );
+              return;
+            }
+
+            const now = new Date().toISOString();
+            const auditEntry: CorrectionAuditEntry = {
+              id: makeId('cor'),
+              correctedAt: now,
+              originalCheckInAt: existing.checkInAt,
+              originalCheckOutAt: existing.checkOutAt,
+              correctedCheckInAt: input.checkInAt,
+              correctedCheckOutAt: input.checkOutAt,
+              originalNote: existing.note,
+              correctedNote: input.note.trim(),
+              reason: input.reason.trim(),
+            };
+
+            const newBusinessDate = getVietnamDateKey(input.checkInAt);
+
+            const updated: WfhAttendanceRecord = {
+              ...existing,
+              businessDate: newBusinessDate,
+              checkInAt: input.checkInAt,
+              checkOutAt: input.checkOutAt,
+              status: input.checkOutAt ? 'completed' : 'incomplete',
+              note: input.note.trim(),
+              updatedAt: now,
+              correctionHistory: [...existing.correctionHistory, auditEntry],
+            };
+
+            tx.objectStore(STORE_NAMES.wfhRecords).put(updated);
+            result = { ok: true, data: updated };
+          },
+          reject,
+        );
+
+        tx.oncomplete = () =>
+          resolve(
+            result ?? fail('DB_ERROR', 'Failed to apply WFH record correction.'),
+          );
+        tx.onerror = () =>
+          reject(tx.error ?? new Error('Failed to apply WFH record correction.'));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error('Aborted WFH record correction.'));
+      },
     );
-    if (!existing) {
-      return fail('RECORD_NOT_FOUND', 'WFH record not found.');
-    }
-
-    const now = new Date().toISOString();
-    const auditEntry: CorrectionAuditEntry = {
-      id: makeId('cor'),
-      correctedAt: now,
-      originalCheckInAt: existing.checkInAt,
-      originalCheckOutAt: existing.checkOutAt,
-      correctedCheckInAt: input.checkInAt,
-      correctedCheckOutAt: input.checkOutAt,
-      originalNote: existing.note,
-      correctedNote: input.note.trim(),
-      reason: input.reason.trim(),
-    };
-
-    const newBusinessDate = getVietnamDateKey(input.checkInAt);
-
-    const updated: WfhAttendanceRecord = {
-      ...existing,
-      businessDate: newBusinessDate,
-      checkInAt: input.checkInAt,
-      checkOutAt: input.checkOutAt,
-      status: input.checkOutAt ? 'completed' : 'incomplete',
-      note: input.note.trim(),
-      updatedAt: now,
-      correctionHistory: [...existing.correctionHistory, auditEntry],
-    };
-
-    await putInStore(dbRes.db, STORE_NAMES.wfhRecords, updated);
-    return { ok: true, data: updated };
   } catch (err) {
     return fail('DB_ERROR', 'Failed to apply WFH record correction.', err);
   }
@@ -745,12 +1187,14 @@ export async function saveAppSettings(
       STORE_NAMES.appSettings,
       'default',
     );
-    // Preserve legacy app_settings.officeSchedule untouched for compatibility.
+    // Preserve legacy app_settings.officeSchedule and existing reminders untouched unless explicitly provided.
+    const nextReminders = record.reminders ?? existing?.reminders;
     const saved: AppSettingsRecord = {
       ...record,
       ...(existing?.officeSchedule
         ? { officeSchedule: existing.officeSchedule }
         : {}),
+      ...(nextReminders ? { reminders: nextReminders } : {}),
       id: 'default',
       updatedAt: new Date().toISOString(),
     };
@@ -758,5 +1202,46 @@ export async function saveAppSettings(
     return { ok: true, data: saved };
   } catch (err) {
     return fail('DB_ERROR', 'Failed to save application settings.', err);
+  }
+}
+
+export async function saveReminderPreferences(
+  reminders: ReminderPreferences,
+): Promise<ServiceResult<AppSettingsRecord>> {
+  const dbRes = await requireDatabase();
+  if (!dbRes.ok) {
+    return fail('DB_ERROR', dbRes.error.message, dbRes.error);
+  }
+
+  try {
+    const existing = await getByKey<AppSettingsRecord>(
+      dbRes.db,
+      STORE_NAMES.appSettings,
+      'default',
+    );
+    const saved: AppSettingsRecord = existing
+      ? {
+          ...existing,
+          reminders: { ...DEFAULT_REMINDER_PREFERENCES, ...reminders },
+          updatedAt: new Date().toISOString(),
+        }
+      : {
+          id: 'default',
+          displayName: '',
+          language: 'vi',
+          appearance: 'light',
+          workingHours: {
+            startTime: DEFAULT_OFFICE_SCHEDULE.weekdayStart,
+            endTime: DEFAULT_OFFICE_SCHEDULE.weekdayEnd,
+            breakMinutes: 60,
+          },
+          workingDays: [...DEFAULT_WORKING_DAYS],
+          reminders: { ...DEFAULT_REMINDER_PREFERENCES, ...reminders },
+          updatedAt: new Date().toISOString(),
+        };
+    await putInStore(dbRes.db, STORE_NAMES.appSettings, saved);
+    return { ok: true, data: saved };
+  } catch (err) {
+    return fail('DB_ERROR', 'Failed to save reminder preferences.', err);
   }
 }

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { ManualSessionModal } from '../components/attendance/ManualSessionModal';
 import { RecordDetailModal } from '../components/attendance/RecordDetailModal';
 import { DayDetailPanel } from '../components/calendar/DayDetailPanel';
 import {
@@ -15,6 +16,7 @@ import type {
 } from '../db';
 import { useI18n } from '../i18n';
 import type {
+  ManualSessionInput,
   RecordCorrectionInput,
   ServiceResult,
 } from '../services/attendanceService';
@@ -46,12 +48,24 @@ interface CalendarPageProps {
   wfhRecords: readonly WfhAttendanceRecord[];
   adjustments: readonly AttendanceAdjustmentRecord[];
   dayMarkers: readonly DayMarkerRecord[];
+  jumpTarget?: {
+    monthPrefix: string;
+    dateKey?: string;
+    highlight?: CalendarHighlightFilter;
+    nonce: number;
+  } | null;
   onSaveMarker: (
     date: string,
     kind: DayMarkerKind,
     label: string,
   ) => Promise<ServiceResult<DayMarkerRecord>>;
   onClearMarker: (date: string) => Promise<ServiceResult<string>>;
+  onAddOfficeManual: (
+    input: ManualSessionInput,
+  ) => Promise<ServiceResult<OfficeAttendanceRecord>>;
+  onAddWfhManual: (
+    input: ManualSessionInput,
+  ) => Promise<ServiceResult<WfhAttendanceRecord>>;
   onCorrectOffice: (
     recordId: string,
     input: RecordCorrectionInput,
@@ -77,8 +91,11 @@ export function CalendarPage({
   wfhRecords,
   adjustments,
   dayMarkers,
+  jumpTarget,
   onSaveMarker,
   onClearMarker,
+  onAddOfficeManual,
+  onAddWfhManual,
   onCorrectOffice,
   onCorrectWfh,
   onAddAdjustment,
@@ -99,6 +116,27 @@ export function CalendarPage({
     type: 'office' | 'wfh';
     id: string;
   } | null>(null);
+  const [manualAddDate, setManualAddDate] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!jumpTarget) {
+      return;
+    }
+    const [yStr, mStr] = jumpTarget.monthPrefix.split('-');
+    const y = Number(yStr);
+    const m = Number(mStr) - 1;
+    if (Number.isFinite(y) && Number.isFinite(m) && m >= 0 && m <= 11) {
+      setViewYear(y);
+      setViewMonth(m);
+      setSelectedDateKey(
+        jumpTarget.dateKey ?? `${jumpTarget.monthPrefix}-01`,
+      );
+    }
+    if (jumpTarget.highlight) {
+      setHighlightFilter(jumpTarget.highlight);
+    }
+    setModeFilter('all');
+  }, [jumpTarget]);
 
   const officeDaily = useMemo(
     () => groupOfficeByDate(officeRecords, adjustments, officeSchedules, todayDateKey),
@@ -414,12 +452,31 @@ export function CalendarPage({
             onEditSession={(rec) =>
               setEditingRef({ type: rec.recordType, id: rec.id })
             }
+            onAddSession={(dateKey) => setManualAddDate(dateKey)}
             onSaveMarker={onSaveMarker}
             onClearMarker={onClearMarker}
             onToast={onToast}
           />
         </div>
       </div>
+
+      {manualAddDate && (
+        <ManualSessionModal
+          initialType={modeFilter === 'wfh' ? 'wfh' : 'office'}
+          initialDate={manualAddDate}
+          officeRecords={officeRecords}
+          wfhRecords={wfhRecords}
+          officeSchedules={officeSchedules}
+          referenceNowMs={today.getTime()}
+          onClose={() => setManualAddDate(null)}
+          onAddOffice={onAddOfficeManual}
+          onAddWfh={onAddWfhManual}
+          onOpenExistingRecord={(rec) =>
+            setEditingRef({ type: rec.recordType, id: rec.id })
+          }
+          onToast={onToast}
+        />
+      )}
 
       {editingRecord && (
         <RecordDetailModal

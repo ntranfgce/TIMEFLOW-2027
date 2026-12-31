@@ -15,7 +15,8 @@ export function TopBar({ activePage, displayName, onNavigate }: TopBarProps) {
   const initial = displayName.trim().charAt(0).toUpperCase();
 
   return (
-    <header className="sticky top-0 z-30 h-14 lg:h-16 bg-white/85 dark:bg-[#0f1424]/85 backdrop-blur-md border-b border-slate-200/60 dark:border-white/10 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+    <header className="sticky top-0 z-30 tf-safe-top tf-safe-x bg-white/85 dark:bg-[#0f1424]/85 backdrop-blur-md border-b border-slate-200/60 dark:border-white/10">
+      <div className="h-14 lg:h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
@@ -76,6 +77,7 @@ export function TopBar({ activePage, displayName, onNavigate }: TopBarProps) {
         >
           {initial ? initial : <User className="w-4 h-4" strokeWidth={2.2} />}
         </button>
+      </div>
       </div>
     </header>
   );

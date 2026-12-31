@@ -293,9 +293,9 @@ test('21. Manual OT adjustment preserves original OT and updates adjusted/remain
   assert.equal(calc.remainingMissingMinutes, 0);
 });
 
-test('22. Schema metadata v3 preserves v1/v2 stores and adds office_schedules', () => {
+test('22. Schema metadata v4 preserves v1/v2/v3 stores and office_schedules', () => {
   assert.equal(DATABASE_NAME, 'timeflow_2027_db');
-  assert.equal(DATABASE_SCHEMA_VERSION, 3);
+  assert.equal(DATABASE_SCHEMA_VERSION, 4);
   assert.ok(ALL_STORE_NAMES.includes(STORE_NAMES.attendanceRecords));
   assert.ok(ALL_STORE_NAMES.includes(STORE_NAMES.appSettings));
   assert.ok(ALL_STORE_NAMES.includes(STORE_NAMES.meta));

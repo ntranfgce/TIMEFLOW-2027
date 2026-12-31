@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TIMEFLOW 2027</string>
+    <string name="title_activity_main">TIMEFLOW 2027</string>
+    <string name="package_name">com.timeflow2027.app</string>
+    <string name="custom_url_scheme">com.timeflow2027.app</string>
+</resources>

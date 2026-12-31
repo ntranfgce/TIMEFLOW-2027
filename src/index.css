@@ -86,3 +86,32 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* Android WebView & notch safe-area support (evaluates to 0px on Desktop) */
+.tf-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.tf-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.tf-safe-x {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.tf-main-bottom-pad {
+  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 1024px) {
+  .tf-main-bottom-pad {
+    padding-bottom: 3rem;
+  }
+}
+
+button, a, input, select, textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+

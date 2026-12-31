@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { History, Laptop, LogIn, LogOut, Sparkles } from 'lucide-react';
+import { History, Laptop, LogIn, LogOut, Plus, Sparkles } from 'lucide-react';
 import type { WfhAttendanceRecord } from '../../db';
 import { useI18n } from '../../i18n';
 import type { ServiceResult } from '../../services/attendanceService';
@@ -32,6 +32,7 @@ interface WfhAttendanceTabProps {
   ) => Promise<ServiceResult<WfhAttendanceRecord>>;
   onInspectRecord: (record: WfhAttendanceRecord) => void;
   onInspectDate: (businessDate: string) => void;
+  onOpenManualAdd: () => void;
   onToast: (message: string) => void;
 }
 
@@ -42,6 +43,7 @@ export function WfhAttendanceTab({
   onCheckOut,
   onInspectRecord,
   onInspectDate,
+  onOpenManualAdd,
   onToast,
 }: WfhAttendanceTabProps) {
   const { locale, t } = useI18n();
@@ -184,16 +186,28 @@ export function WfhAttendanceTab({
               </button>
             </div>
 
-            {activeSession && (
-              <p className="text-xs font-medium text-[#0284C7] dark:text-[#7DD3FC]">
-                {t.attendance.wfh.activeNotice
-                  .replace('{time}', formatVietnamTimeHHmm(activeSession.checkInAt))
-                  .replace(
-                    '{date}',
-                    formatVietnamShortDate(activeSession.businessDate, locale),
-                  )}
-              </p>
-            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div>
+                {activeSession && (
+                  <p className="text-xs font-medium text-[#0284C7] dark:text-[#7DD3FC]">
+                    {t.attendance.wfh.activeNotice
+                      .replace('{time}', formatVietnamTimeHHmm(activeSession.checkInAt))
+                      .replace(
+                        '{date}',
+                        formatVietnamShortDate(activeSession.businessDate, locale),
+                      )}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onOpenManualAdd}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#E8F8FE] dark:bg-[#38BDF8]/15 text-xs font-semibold text-[#0284C7] dark:text-[#7DD3FC] hover:bg-[#D5F2FC] dark:hover:bg-[#38BDF8]/25 transition-colors whitespace-nowrap min-h-[38px]"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.attendance.manual.openBtn}</span>
+              </button>
+            </div>
           </div>
         </section>
 

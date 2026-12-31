@@ -26,7 +26,7 @@ export function AppShell({
           displayName={displayName}
           onNavigate={onNavigate}
         />
-        <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 pb-24 lg:pb-12">
+        <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 tf-main-bottom-pad tf-safe-x">
           {children}
         </main>
       </div>

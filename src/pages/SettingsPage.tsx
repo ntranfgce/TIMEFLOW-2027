@@ -1,12 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
+  Bell,
   CalendarRange,
-  CheckCircle2,
   Clock,
-  Database,
-  Download,
   Globe,
   History,
   Lock,
@@ -14,12 +11,24 @@ import {
   Moon,
   RotateCcw,
   Sun,
-  Trash2,
 } from 'lucide-react';
-import type { OfficeScheduleVersion } from '../db';
+import { DataReportsSection } from '../components/settings/DataReportsSection';
+import type {
+  AppSettingsRecord,
+  AttendanceAdjustmentRecord,
+  DayMarkerRecord,
+  OfficeAttendanceRecord,
+  OfficeScheduleVersion,
+  ReminderPreferences,
+  WfhAttendanceRecord,
+} from '../db';
 import type { DatabaseStatus } from '../hooks/useDatabaseInit';
 import { useI18n, type Language } from '../i18n';
 import type { ServiceResult } from '../services/attendanceService';
+import {
+  getBrowserNotificationState,
+  type NotificationPermissionState,
+} from '../utils/reminders';
 import {
   FIXED_OFFICE_BREAK_END,
   FIXED_OFFICE_BREAK_START,
@@ -51,14 +60,24 @@ interface SettingsPageProps {
   onSaveScheduleVersion: (
     draft: ScheduleDraftInput,
   ) => Promise<ServiceResult<OfficeScheduleVersion>>;
+  reminders: ReminderPreferences;
+  onSaveReminders: (
+    next: ReminderPreferences,
+  ) => Promise<ServiceResult<AppSettingsRecord>>;
   onResetDefaults: () => Promise<void>;
   dbStatus: DatabaseStatus;
+  officeRecords: readonly OfficeAttendanceRecord[];
+  wfhRecords: readonly WfhAttendanceRecord[];
+  adjustments: readonly AttendanceAdjustmentRecord[];
+  dayMarkers: readonly DayMarkerRecord[];
   recordCounts: {
     office: number;
     wfh: number;
     adjustments: number;
     schedules: number;
   };
+  onAfterRestore: () => Promise<void>;
+  onToast: (message: string) => void;
 }
 
 export function SettingsPage({
@@ -73,11 +92,42 @@ export function SettingsPage({
   onAppearanceChange,
   onSaveGeneralSettings,
   onSaveScheduleVersion,
+  reminders,
+  onSaveReminders,
   onResetDefaults,
   dbStatus,
+  officeRecords,
+  wfhRecords,
+  adjustments,
+  dayMarkers,
   recordCounts,
+  onAfterRestore,
+  onToast,
 }: SettingsPageProps) {
   const { language, setLanguage, locale, t } = useI18n();
+  const [notifPermission, setNotifPermission] =
+    useState<NotificationPermissionState>(() => getBrowserNotificationState());
+  const [savingReminders, setSavingReminders] = useState(false);
+
+  const handleToggleReminder = async (patch: Partial<ReminderPreferences>) => {
+    const next: ReminderPreferences = { ...reminders, ...patch };
+    setSavingReminders(true);
+    await onSaveReminders(next);
+    setSavingReminders(false);
+  };
+
+  const handleRequestNotifPermission = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifPermission('unsupported');
+      return;
+    }
+    try {
+      const perm = await window.Notification.requestPermission();
+      setNotifPermission(perm);
+    } catch {
+      setNotifPermission(getBrowserNotificationState());
+    }
+  };
 
   const [effectiveFrom, setEffectiveFrom] = useState<string>(todayKey);
   const [weekdayStart, setWeekdayStart] = useState<string>(
@@ -643,6 +693,144 @@ export function SettingsPage({
         </div>
       </section>
 
+      {/* Local Office Attendance Reminders */}
+      <section className="rounded-2xl bg-white/95 dark:bg-[#141A2E]/95 p-6 shadow-[0_8px_28px_-12px_rgba(79,107,255,0.12),0_2px_10px_-4px_rgba(19,24,48,0.05)] border border-white/80 dark:border-white/5 space-y-5">
+        <div>
+          <h2 className="text-lg font-semibold text-[#172033] dark:text-white flex items-center gap-2">
+            <Bell className="w-5 h-5 text-[#8B5CF6]" strokeWidth={2} />
+            <span>{t.settings.reminders.title}</span>
+          </h2>
+          <p className="mt-1 text-sm text-[#7B8498] dark:text-slate-400">
+            {t.settings.reminders.description}
+          </p>
+        </div>
+
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#F6F7FC] dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/10 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={savingReminders}
+                checked={reminders.checkInEnabled}
+                onChange={(e) =>
+                  void handleToggleReminder({ checkInEnabled: e.target.checked })
+                }
+                className="mt-0.5 rounded border-slate-300"
+              />
+              <span className="text-xs sm:text-sm font-medium text-[#172033] dark:text-white">
+                {t.settings.reminders.checkInToggle}
+              </span>
+            </label>
+
+            <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#F6F7FC] dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/10 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={savingReminders}
+                checked={reminders.checkOutEnabled}
+                onChange={(e) =>
+                  void handleToggleReminder({ checkOutEnabled: e.target.checked })
+                }
+                className="mt-0.5 rounded border-slate-300"
+              />
+              <span className="text-xs sm:text-sm font-medium text-[#172033] dark:text-white">
+                {t.settings.reminders.checkOutToggle}
+              </span>
+            </label>
+          </div>
+
+          <label className="inline-flex items-center gap-2.5 text-xs sm:text-sm text-[#5D6687] dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              disabled={savingReminders}
+              checked={reminders.followOfficeSchedule}
+              onChange={(e) =>
+                void handleToggleReminder({
+                  followOfficeSchedule: e.target.checked,
+                })
+              }
+              className="rounded border-slate-300"
+            />
+            <span>{t.settings.reminders.followScheduleLabel}</span>
+          </label>
+
+          {!reminders.followOfficeSchedule ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1">
+                <label
+                  htmlFor="tf-rem-in-time"
+                  className="block text-xs font-medium text-[#5D6687] dark:text-slate-300"
+                >
+                  {t.settings.reminders.checkInTimeLabel}
+                </label>
+                <input
+                  id="tf-rem-in-time"
+                  type="time"
+                  value={reminders.checkInTime}
+                  onChange={(e) =>
+                    void handleToggleReminder({ checkInTime: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F7FC] dark:bg-white/5 border border-slate-200/80 dark:border-white/10 font-mono tabular-nums text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="tf-rem-out-time"
+                  className="block text-xs font-medium text-[#5D6687] dark:text-slate-300"
+                >
+                  {t.settings.reminders.checkOutTimeLabel}
+                </label>
+                <input
+                  id="tf-rem-out-time"
+                  type="time"
+                  value={reminders.checkOutTime}
+                  onChange={(e) =>
+                    void handleToggleReminder({ checkOutTime: e.target.value })
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-[#F6F7FC] dark:bg-white/5 border border-slate-200/80 dark:border-white/10 font-mono tabular-nums text-sm"
+                />
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs font-mono tabular-nums text-[#5D6687] dark:text-slate-300">
+              {t.settings.reminders.followingScheduleHint
+                .replace('{wdStart}', activeSchedule.weekdayStart)
+                .replace('{wdEnd}', activeSchedule.weekdayEnd)
+                .replace('{satStart}', activeSchedule.saturdayStart)
+                .replace('{satEnd}', activeSchedule.saturdayEnd)}
+            </p>
+          )}
+
+          <div className="pt-3 border-t border-slate-100 dark:border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="text-[#5D6687] dark:text-slate-300">
+              <span>{t.settings.reminders.permissionLabel}: </span>
+              <strong className="text-[#172033] dark:text-white">
+                {notifPermission === 'granted'
+                  ? t.settings.reminders.permissionGranted
+                  : notifPermission === 'denied'
+                    ? t.settings.reminders.permissionDenied
+                    : notifPermission === 'default'
+                      ? t.settings.reminders.permissionDefault
+                      : t.settings.reminders.permissionUnsupported}
+              </strong>
+            </div>
+
+            {notifPermission === 'default' && (
+              <button
+                type="button"
+                onClick={() => void handleRequestNotifPermission()}
+                className="px-3.5 py-2 rounded-xl bg-[#EEF1FF] dark:bg-[#4F6BFF]/20 text-xs font-semibold text-[#4F6BFF] dark:text-[#9CB0FF] hover:bg-[#E0E5FF] dark:hover:bg-[#4F6BFF]/30 transition-colors min-h-[36px]"
+              >
+                {t.settings.reminders.enableBrowserNotifBtn}
+              </button>
+            )}
+          </div>
+
+          <p className="text-xs text-[#7B8498] dark:text-slate-400 leading-relaxed">
+            {t.settings.reminders.limitationNote}
+          </p>
+        </div>
+      </section>
+
       {/* Appearance */}
       <section className="rounded-2xl bg-white/95 dark:bg-[#141A2E]/95 p-6 shadow-[0_8px_28px_-12px_rgba(79,107,255,0.12),0_2px_10px_-4px_rgba(19,24,48,0.05)] border border-white/80 dark:border-white/5 space-y-5">
         <div>
@@ -685,111 +873,20 @@ export function SettingsPage({
         </div>
       </section>
 
-      {/* Local Data Management */}
-      <section className="rounded-2xl bg-white/95 dark:bg-[#141A2E]/95 p-6 shadow-[0_8px_28px_-12px_rgba(79,107,255,0.12),0_2px_10px_-4px_rgba(19,24,48,0.05)] border border-white/80 dark:border-white/5 space-y-5">
-        <div>
-          <h2 className="text-lg font-semibold text-[#172033] dark:text-white flex items-center gap-2">
-            <Database className="w-5 h-5 text-[#4F6BFF]" strokeWidth={2} />
-            <span>{t.settings.data.title}</span>
-          </h2>
-          <p className="mt-1 text-sm text-[#7B8498] dark:text-slate-400">
-            {t.settings.data.description}
-          </p>
-        </div>
-
-        <dl className="divide-y divide-slate-100 dark:divide-white/10 text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-            <dt className="text-[#7B8498] dark:text-slate-400">
-              {t.settings.data.dbStatusLabel}
-            </dt>
-            <dd className="flex items-center gap-2 font-medium">
-              {dbStatus.phase === 'checking' ? (
-                <span className="text-[#7B8498] dark:text-slate-300">
-                  {t.settings.data.dbStatusChecking}
-                </span>
-              ) : dbStatus.phase === 'ready' ? (
-                <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{t.settings.data.dbStatusReady}</span>
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>
-                    {t.settings.data.dbStatusError} ({dbStatus.result.error.code})
-                  </span>
-                </span>
-              )}
-            </dd>
-          </div>
-
-          {dbStatus.phase === 'ready' && (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-                <dt className="text-[#7B8498] dark:text-slate-400">
-                  {t.settings.data.schemaLabel}
-                </dt>
-                <dd className="font-mono tabular-nums font-medium text-[#172033] dark:text-white">
-                  {dbStatus.result.state.dbName} · v{dbStatus.result.state.schemaVersion}
-                </dd>
-              </div>
-              {dbStatus.result.state.migratedFromVersion !== undefined && (
-                <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-                  <dt className="text-[#7B8498] dark:text-slate-400">
-                    {t.settings.data.migratedFromLabel}
-                  </dt>
-                  <dd className="font-mono tabular-nums font-medium text-[#4F6BFF] dark:text-[#9CB0FF]">
-                    v{dbStatus.result.state.migratedFromVersion} → v
-                    {dbStatus.result.state.schemaVersion}
-                  </dd>
-                </div>
-              )}
-              <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-                <dt className="text-[#7B8498] dark:text-slate-400">
-                  {t.settings.data.countsLabel}
-                </dt>
-                <dd className="font-mono tabular-nums text-xs text-[#172033] dark:text-slate-200">
-                  {t.settings.data.officeCountLabel}: {recordCounts.office} ·{' '}
-                  {t.settings.data.wfhCountLabel}: {recordCounts.wfh} ·{' '}
-                  {t.settings.data.adjustmentCountLabel}: {recordCounts.adjustments} ·{' '}
-                  {t.settings.data.scheduleCountLabel}: {recordCounts.schedules}
-                </dd>
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 py-3">
-                <dt className="text-[#7B8498] dark:text-slate-400">
-                  {t.settings.data.storesLabel}
-                </dt>
-                <dd className="font-mono text-xs text-[#172033] dark:text-slate-200 text-right">
-                  {dbStatus.result.state.stores.join(' · ')}
-                </dd>
-              </div>
-            </>
-          )}
-        </dl>
-
-        <div className="flex flex-wrap gap-3 pt-1">
-          <button
-            type="button"
-            disabled
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F3F5FC] dark:bg-white/5 text-[#7B8498] dark:text-slate-500 text-xs font-semibold cursor-not-allowed min-h-[42px]"
-          >
-            <Download className="w-4 h-4" />
-            <span>{t.settings.data.exportBtn}</span>
-          </button>
-          <button
-            type="button"
-            disabled
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F3F5FC] dark:bg-white/5 text-[#7B8498] dark:text-slate-500 text-xs font-semibold cursor-not-allowed min-h-[42px]"
-          >
-            <Trash2 className="w-4 h-4" />
-            <span>{t.settings.data.clearBtn}</span>
-          </button>
-        </div>
-
-        <p className="text-xs text-[#7B8498] dark:text-slate-400 leading-relaxed">
-          {t.settings.data.placeholderNote}
-        </p>
-      </section>
+      {/* Data & Reports (Excel / PDF / Full Backup & Restore) */}
+      <DataReportsSection
+        todayKey={todayKey}
+        dbStatus={dbStatus}
+        officeRecords={officeRecords}
+        wfhRecords={wfhRecords}
+        adjustments={adjustments}
+        dayMarkers={dayMarkers}
+        officeSchedules={officeSchedules}
+        workingDaysFallback={activeWorkingDays}
+        recordCounts={recordCounts}
+        onAfterRestore={onAfterRestore}
+        onToast={onToast}
+      />
     </div>
   );
 }

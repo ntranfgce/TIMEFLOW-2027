@@ -4,6 +4,7 @@ import {
   History,
   Laptop,
   PencilLine,
+  Plus,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import {
   type DailyWfhSummary,
 } from '../../utils/dailyHistory';
 import { resolveScheduleForDate } from '../../utils/scheduleResolver';
+import { getSessionOriginKinds } from '../../utils/sessionValidation';
 import {
   formatMinutesAsDuration,
   formatVietnamDateKeyFull,
@@ -37,6 +39,7 @@ interface DailyDetailModalProps {
   overlapWarnings: readonly SessionOverlapWarning[];
   onClose: () => void;
   onEditSession: (record: OfficeAttendanceRecord | WfhAttendanceRecord) => void;
+  onAddSession?: (businessDate: string, mode: 'office' | 'wfh') => void;
 }
 
 export function DailyDetailModal({
@@ -48,6 +51,7 @@ export function DailyDetailModal({
   overlapWarnings,
   onClose,
   onEditSession,
+  onAddSession,
 }: DailyDetailModalProps) {
   const { locale, t } = useI18n();
   const isOffice = mode === 'office';
@@ -255,9 +259,21 @@ export function DailyDetailModal({
 
           {/* B. Individual Attendance Sessions */}
           <section className="pt-5 border-t border-slate-100 dark:border-white/10 space-y-3">
-            <h3 className="text-sm font-semibold text-[#172033] dark:text-white">
-              {t.attendance.daily.sessionsHeading} ({sessionCount})
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[#172033] dark:text-white">
+                {t.attendance.daily.sessionsHeading} ({sessionCount})
+              </h3>
+              {onAddSession && (
+                <button
+                  type="button"
+                  onClick={() => onAddSession(businessDate, mode)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F3F5FC] dark:bg-white/10 text-xs font-semibold text-[#4F6BFF] dark:text-[#9CB0FF] hover:bg-[#E7EBF8] dark:hover:bg-white/15 transition-colors whitespace-nowrap min-h-[34px]"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t.attendance.manual.addForDateBtn}</span>
+                </button>
+              )}
+            </div>
 
             {isOffice && officeSummary ? (
               <ul className="space-y-2.5">
@@ -279,6 +295,23 @@ export function DailyDetailModal({
                               ? formatVietnamTimeHHmm(record.checkOutAt)
                               : t.common.status.incomplete}
                           </span>
+                          {(() => {
+                            const origin = getSessionOriginKinds(record);
+                            return (
+                              <>
+                                {origin.isManualAddition && (
+                                  <span className="font-sans font-medium text-[#8B5CF6] dark:text-[#C5AEFF]">
+                                    · {t.attendance.manual.originManual}
+                                  </span>
+                                )}
+                                {origin.isCorrected && (
+                                  <span className="font-sans font-medium text-amber-700 dark:text-amber-300">
+                                    · {t.attendance.manual.originCorrected}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                           {calc.adjustmentNeedsReview && (
                             <span className="font-sans font-medium text-amber-700 dark:text-amber-400">
                               · {t.attendance.daily.reviewBadge}
@@ -338,6 +371,23 @@ export function DailyDetailModal({
                                 ? t.common.status.working
                                 : t.common.status.incomplete}
                           </span>
+                          {(() => {
+                            const origin = getSessionOriginKinds(record);
+                            return (
+                              <>
+                                {origin.isManualAddition && (
+                                  <span className="font-sans font-medium text-[#8B5CF6] dark:text-[#C5AEFF]">
+                                    · {t.attendance.manual.originManual}
+                                  </span>
+                                )}
+                                {origin.isCorrected && (
+                                  <span className="font-sans font-medium text-amber-700 dark:text-amber-300">
+                                    · {t.attendance.manual.originCorrected}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                         <div className="font-mono tabular-nums text-[#5D6687] dark:text-slate-300">
                           {calc.isComplete

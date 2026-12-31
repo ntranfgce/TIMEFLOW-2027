@@ -1,0 +1,30 @@
+{
+  "appId": "com.timeflow2027.app",
+  "appName": "TIMEFLOW 2027",
+  "webDir": "dist",
+  "backgroundColor": "#f6f7fc",
+  "server": {
+    "androidScheme": "https",
+    "hostname": "timeflow2027.local"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "launchAutoHide": true,
+      "backgroundColor": "#4f6bff",
+      "showSpinner": false,
+      "splashFullScreen": false,
+      "splashImmersive": false
+    },
+    "StatusBar": {
+      "overlaysWebView": false,
+      "backgroundColor": "#4f6bff",
+      "style": "DARK"
+    }
+  }
+}

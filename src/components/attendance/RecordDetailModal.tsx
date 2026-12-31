@@ -14,6 +14,7 @@ import {
   calculateWfhRecord,
 } from '../../utils/attendanceCalc';
 import { resolveScheduleForDate } from '../../utils/scheduleResolver';
+import { getSessionOriginKinds } from '../../utils/sessionValidation';
 import {
   formatMinutesAsDuration,
   formatVietnamDateKeyFull,
@@ -195,6 +196,23 @@ export function RecordDetailModal({
             <p className="mt-0.5 text-sm text-[#7B8498] dark:text-slate-400">
               {formatVietnamDateKeyFull(record.businessDate, locale)}
             </p>
+            {(() => {
+              const origin = getSessionOriginKinds(record);
+              return (
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-medium text-[#5D6687] dark:text-slate-300">
+                  <span>
+                    {origin.isManualAddition
+                      ? t.attendance.manual.originManual
+                      : t.attendance.manual.originOriginal}
+                  </span>
+                  {origin.isCorrected && (
+                    <span className="text-[#8B5CF6] dark:text-[#C5AEFF]">
+                      · {t.attendance.manual.originCorrected}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
           </div>
           <button
             type="button"

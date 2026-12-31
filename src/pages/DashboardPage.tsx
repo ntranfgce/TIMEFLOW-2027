@@ -1,7 +1,10 @@
-import { CalendarClock, ChevronRight } from 'lucide-react';
-import { AttendanceVisualCard } from '../components/dashboard/AttendanceVisualCard';
+import { useMemo, useState } from 'react';
+import { DashboardPeriodBar } from '../components/dashboard/DashboardPeriodBar';
 import { DashboardStats } from '../components/dashboard/DashboardStats';
-import { WeeklyOverviewChart } from '../components/dashboard/WeeklyOverviewChart';
+import { DataWarningsBanner } from '../components/dashboard/DataWarningsBanner';
+import { MonthComparisonCard } from '../components/dashboard/MonthComparisonCard';
+import { MonthlyWeeklyChart } from '../components/dashboard/MonthlyWeeklyChart';
+import { OvertimeDistributionChart } from '../components/dashboard/OvertimeDistributionChart';
 import type {
   AttendanceAdjustmentRecord,
   OfficeAttendanceRecord,
@@ -9,202 +12,187 @@ import type {
   WfhAttendanceRecord,
 } from '../db';
 import { useI18n } from '../i18n';
-import type { AttendanceTabId, PageId } from '../types/navigation';
+import type { AttendanceTabId } from '../types/navigation';
 import {
-  aggregateAttendanceMetrics,
-  calculateOfficeRecord,
-  calculateWfhRecord,
-} from '../utils/attendanceCalc';
-import {
-  computeMonthlyAttendanceSummary,
   groupOfficeByDate,
+  groupOverlapsByDate,
   groupWfhByDate,
 } from '../utils/dailyHistory';
 import {
-  formatMinutesAsDuration,
-  formatVietnamShortDate,
-  formatVietnamTimeHHmm,
-  getVietnamDateKey,
-  getVietnamMonthPrefix,
-} from '../utils/vietnamTime';
+  buildDashboardMonthModel,
+  shiftMonthPrefix,
+} from '../utils/dashboardAdapter';
+import { getVietnamDateKey, getVietnamMonthPrefix } from '../utils/vietnamTime';
+
+export interface CalendarJumpRequest {
+  monthPrefix: string;
+  dateKey?: string;
+  highlight?: 'all' | 'incomplete' | 'review';
+}
 
 interface DashboardPageProps {
   now: Date;
   displayName: string;
+  isLoading?: boolean;
   officeSchedules: readonly OfficeScheduleVersion[];
   officeRecords: readonly OfficeAttendanceRecord[];
   wfhRecords: readonly WfhAttendanceRecord[];
   adjustments: readonly AttendanceAdjustmentRecord[];
-  onNavigate: (page: PageId) => void;
   onOpenAttendanceTab: (tab: AttendanceTabId) => void;
+  onOpenCalendar: (target?: CalendarJumpRequest) => void;
 }
 
 export function DashboardPage({
   now,
   displayName,
+  isLoading = false,
   officeSchedules,
   officeRecords,
   wfhRecords,
   adjustments,
-  onNavigate,
   onOpenAttendanceTab,
+  onOpenCalendar,
 }: DashboardPageProps) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const todayKey = getVietnamDateKey(now);
+  const currentMonthPrefix = getVietnamMonthPrefix(todayKey);
 
-  const metrics = aggregateAttendanceMetrics(
-    officeRecords,
-    wfhRecords,
-    adjustments,
-    officeSchedules,
-    todayKey,
+  const [selectedMonthPrefix, setSelectedMonthPrefix] =
+    useState<string>(currentMonthPrefix);
+
+  // Authoritative M3 grouped daily summaries
+  const officeDaily = useMemo(
+    () => groupOfficeByDate(officeRecords, adjustments, officeSchedules, todayKey),
+    [officeRecords, adjustments, officeSchedules, todayKey],
   );
-  const officeDaily = groupOfficeByDate(
-    officeRecords,
-    adjustments,
-    officeSchedules,
-    todayKey,
+  const wfhDaily = useMemo(
+    () => groupWfhByDate(wfhRecords, todayKey),
+    [wfhRecords, todayKey],
   );
-  const wfhDaily = groupWfhByDate(wfhRecords, todayKey);
-  const monthlySummary = computeMonthlyAttendanceSummary(
-    getVietnamMonthPrefix(todayKey),
-    officeDaily,
-    wfhDaily,
+  const overlapsByDate = useMemo(
+    () => groupOverlapsByDate(officeRecords, wfhRecords, now.getTime()),
+    [officeRecords, wfhRecords, now],
+  );
+
+  // Pure read-only M4 presentation model
+  const model = useMemo(
+    () =>
+      buildDashboardMonthModel(
+        selectedMonthPrefix,
+        currentMonthPrefix,
+        officeDaily,
+        wfhDaily,
+        overlapsByDate,
+      ),
+    [selectedMonthPrefix, currentMonthPrefix, officeDaily, wfhDaily, overlapsByDate],
   );
 
   const activeOffice = officeRecords.find((r) => r.checkOutAt === null) ?? null;
+  const hasTodayCompletedOffice = officeRecords.some(
+    (r) => r.businessDate === todayKey && r.checkOutAt !== null,
+  );
   const officeStatusText = activeOffice
     ? activeOffice.businessDate !== todayKey
       ? t.common.status.incomplete
       : t.common.status.working
-    : metrics.todayOfficeRecord?.checkOutAt
+    : hasTodayCompletedOffice
       ? t.common.status.completed
       : t.common.status.notStarted;
 
   const activeWfh = wfhRecords.find((r) => r.checkOutAt === null) ?? null;
+  const hasTodayWfh = wfhRecords.some((r) => r.businessDate === todayKey);
   const wfhStatusText = activeWfh
     ? t.common.status.working
-    : metrics.todayWfhRecords.length > 0
+    : hasTodayWfh
       ? t.common.status.completed
       : t.common.status.notStarted;
 
-  const recentCombined = [
-    ...officeRecords.map((rec) => ({ type: 'office' as const, rec })),
-    ...wfhRecords.map((rec) => ({ type: 'wfh' as const, rec })),
-  ]
-    .sort((a, b) => b.rec.checkInAt.localeCompare(a.rec.checkInAt))
-    .slice(0, 5);
+  const handleOpenCalendarWarnings = () => {
+    const highlight: CalendarJumpRequest['highlight'] =
+      model.warnings.incompleteDayCount > 0 ? 'incomplete' : 'review';
+    onOpenCalendar({
+      monthPrefix: model.monthPrefix,
+      dateKey: model.warnings.firstWarningDateKey ?? undefined,
+      highlight,
+    });
+  };
 
-  const fmt = (min: number) =>
-    formatMinutesAsDuration(min, t.common.hoursShort, t.common.minutesShort);
+  if (isLoading) {
+    return (
+      <div
+        role="status"
+        aria-label={t.dashboard.m4.loadingLabel}
+        className="space-y-5"
+      >
+        <div className="h-32 rounded-3xl bg-white/80 dark:bg-[#141A2E]/80 animate-pulse" />
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="h-24 rounded-2xl bg-white/80 dark:bg-[#141A2E]/80 animate-pulse"
+            />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          <div className="xl:col-span-7 h-72 rounded-2xl bg-white/80 dark:bg-[#141A2E]/80 animate-pulse" />
+          <div className="xl:col-span-5 h-72 rounded-2xl bg-white/80 dark:bg-[#141A2E]/80 animate-pulse" />
+        </div>
+        <div className="h-32 rounded-2xl bg-white/80 dark:bg-[#141A2E]/80 animate-pulse" />
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <AttendanceVisualCard
+    <div className="space-y-5">
+      <DashboardPeriodBar
         now={now}
         displayName={displayName}
+        selectedMonthPrefix={model.monthPrefix}
+        isCurrentMonth={model.isCurrentMonth}
         officeStatusText={officeStatusText}
         wfhStatusText={wfhStatusText}
-        onOpenTab={onOpenAttendanceTab}
+        onPrevMonth={() =>
+          setSelectedMonthPrefix((prev) => shiftMonthPrefix(prev, -1))
+        }
+        onNextMonth={() =>
+          setSelectedMonthPrefix((prev) => shiftMonthPrefix(prev, 1))
+        }
+        onSelectMonth={(next) => setSelectedMonthPrefix(next)}
+        onJumpCurrentMonth={() => setSelectedMonthPrefix(currentMonthPrefix)}
+        onOpenAttendanceTab={onOpenAttendanceTab}
       />
 
-      <DashboardStats metrics={metrics} monthlySummary={monthlySummary} />
+      <DashboardStats model={model} />
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
-        <div className="xl:col-span-7">
-          <WeeklyOverviewChart
-            weeklySeries={metrics.weeklySeries}
-            weeklyTotalMinutes={metrics.week.totalWorkedMinutes}
+        <div className="xl:col-span-7 min-w-0">
+          <MonthlyWeeklyChart
+            monthPrefix={model.monthPrefix}
+            weeklyBars={model.weeklyBars}
+            totalMonthMinutes={model.summary.totalActualWorkedMinutes}
+            onOpenAttendance={() => onOpenAttendanceTab('office')}
           />
         </div>
 
-        <section
-          aria-labelledby="recent-attendance-heading"
-          className="xl:col-span-5 rounded-2xl bg-white/95 dark:bg-[#141A2E]/95 p-6 shadow-[0_8px_28px_-12px_rgba(79,107,255,0.12),0_2px_10px_-4px_rgba(19,24,48,0.05)] border border-white/80 dark:border-white/5 flex flex-col"
-        >
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <h2
-              id="recent-attendance-heading"
-              className="text-lg font-semibold text-[#172033] dark:text-white"
-            >
-              {t.dashboard.recentTitle}
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('attendance')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#4F6BFF] dark:text-[#8195FF] hover:underline whitespace-nowrap shrink-0"
-            >
-              <span>{t.dashboard.recentViewAll}</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {recentCombined.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 rounded-xl bg-[#F6F7FC] dark:bg-white/[0.03]">
-              <div className="w-12 h-12 rounded-2xl bg-[#EEF1FF] dark:bg-[#4F6BFF]/20 flex items-center justify-center mb-3.5">
-                <CalendarClock
-                  className="w-6 h-6 text-[#4F6BFF] dark:text-[#8195FF]"
-                  strokeWidth={1.8}
-                />
-              </div>
-              <h3 className="text-sm font-semibold text-[#172033] dark:text-white">
-                {t.dashboard.recentEmptyTitle}
-              </h3>
-              <p className="mt-1.5 text-xs sm:text-sm text-[#7B8498] dark:text-slate-400 max-w-xs leading-relaxed">
-                {t.dashboard.recentEmptyDesc}
-              </p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-slate-100 dark:divide-white/10">
-              {recentCombined.map(({ type, rec }) => {
-                const isOffice = type === 'office';
-                const durationMin = isOffice
-                  ? calculateOfficeRecord(
-                      rec,
-                      officeSchedules,
-                      adjustments.filter((a) => a.officeRecordId === rec.id),
-                    ).actualWorkedMinutes
-                  : calculateWfhRecord(rec).actualWorkedMinutes;
-
-                return (
-                  <li key={`${type}-${rec.id}`}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenAttendanceTab(type)}
-                      className="w-full flex items-center justify-between gap-3 py-3 text-left hover:bg-[#F6F7FC]/70 dark:hover:bg-white/[0.03] rounded-xl px-2 -mx-2 transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-[#172033] dark:text-white flex items-center gap-2">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              isOffice ? 'bg-[#4F6BFF]' : 'bg-[#38BDF8]'
-                            }`}
-                          />
-                          <span className="truncate">
-                            {isOffice ? t.dashboard.officeTag : t.dashboard.wfhTag}
-                          </span>
-                          <span className="font-mono tabular-nums text-xs font-normal text-[#7B8498] dark:text-slate-400">
-                            {formatVietnamShortDate(rec.businessDate, locale)}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 text-xs font-mono tabular-nums text-[#7B8498] dark:text-slate-400">
-                          {formatVietnamTimeHHmm(rec.checkInAt)} →{' '}
-                          {rec.checkOutAt
-                            ? formatVietnamTimeHHmm(rec.checkOutAt)
-                            : t.common.status.working}
-                        </div>
-                      </div>
-                      <div className="font-mono tabular-nums text-sm font-semibold text-[#172033] dark:text-white whitespace-nowrap shrink-0">
-                        {rec.checkOutAt ? fmt(durationMin) : '—'}
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+        <div className="xl:col-span-5 min-w-0">
+          <OvertimeDistributionChart
+            monthPrefix={model.monthPrefix}
+            distribution={model.otDistribution}
+          />
+        </div>
       </div>
+
+      <MonthComparisonCard comparison={model.comparison} />
+
+      {model.warnings.hasWarnings && (
+        <DataWarningsBanner
+          warnings={model.warnings}
+          onOpenCalendar={handleOpenCalendarWarnings}
+          onOpenAttendance={() =>
+            onOpenAttendanceTab(model.warnings.firstWarningTab)
+          }
+        />
+      )}
     </div>
   );
 }

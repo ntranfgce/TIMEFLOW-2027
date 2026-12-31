@@ -8,7 +8,7 @@ import type {
 } from './types';
 
 export const DATABASE_NAME = 'timeflow_2027_db';
-export const DATABASE_SCHEMA_VERSION = 3;
+export const DATABASE_SCHEMA_VERSION = 4;
 
 export const BASELINE_SCHEDULE_ID = 'sch_baseline_v2';
 
@@ -78,7 +78,7 @@ export const V2_STORE_DEFINITIONS: readonly StoreDefinition[] = [
     name: STORE_NAMES.officeRecords,
     options: { keyPath: 'id' },
     indexes: [
-      { name: 'by_date', keyPath: 'businessDate', options: { unique: true } },
+      { name: 'by_date', keyPath: 'businessDate', options: { unique: false } },
       { name: 'by_status', keyPath: 'status', options: { unique: false } },
       { name: 'by_updatedAt', keyPath: 'updatedAt', options: { unique: false } },
     ],
@@ -251,11 +251,32 @@ function seedBaselineOfficeScheduleInTx(tx: IDBTransaction): void {
 }
 
 /**
+ * Replaces the legacy unique `by_date` index on `office_records` with a non-unique
+ * `by_date` index inside the active `versionchange` transaction.
+ * All stored records, IDs, timestamps, adjustments, and histories are preserved untouched.
+ */
+function upgradeOfficeDateIndexToNonUnique(tx: IDBTransaction): void {
+  const officeStore = tx.objectStore(STORE_NAMES.officeRecords);
+  if (officeStore.indexNames.contains('by_date')) {
+    const existingIndex = officeStore.index('by_date');
+    if (existingIndex.unique) {
+      officeStore.deleteIndex('by_date');
+      officeStore.createIndex('by_date', 'businessDate', { unique: false });
+    }
+    return;
+  }
+  officeStore.createIndex('by_date', 'businessDate', { unique: false });
+}
+
+/**
  * Incremental versioned IndexedDB migration pipeline.
  * - v0 -> v1: creates M1 baseline stores.
  * - v1 -> v2: adds M2 stores for Office, WFH, manual adjustments, and day markers.
  * - v2 -> v3: adds `office_schedules` and seeds one baseline schedule atomically
  *   in the same versionchange transaction without modifying any existing records.
+ * - v3 -> v4: replaces `office_records.by_date` unique index with a non-unique index
+ *   to allow multiple independent Office sessions per business date while preserving
+ *   all existing records, IDs, and metadata untouched.
  */
 export function applySchemaMigrations(
   db: IDBDatabase,
@@ -274,5 +295,8 @@ export function applySchemaMigrations(
     if (transaction) {
       seedBaselineOfficeScheduleInTx(transaction);
     }
+  }
+  if (oldVersion < 4 && transaction) {
+    upgradeOfficeDateIndexToNonUnique(transaction);
   }
 }

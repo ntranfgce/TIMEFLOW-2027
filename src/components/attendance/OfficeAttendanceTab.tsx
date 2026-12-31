@@ -6,6 +6,7 @@ import {
   History,
   LogIn,
   LogOut,
+  Plus,
 } from 'lucide-react';
 import type {
   AttendanceAdjustmentRecord,
@@ -46,6 +47,7 @@ interface OfficeAttendanceTabProps {
   ) => Promise<ServiceResult<OfficeAttendanceRecord>>;
   onInspectRecord: (record: OfficeAttendanceRecord) => void;
   onInspectDate: (businessDate: string) => void;
+  onOpenManualAdd: () => void;
   onToast: (message: string) => void;
 }
 
@@ -58,6 +60,7 @@ export function OfficeAttendanceTab({
   onCheckOut,
   onInspectRecord,
   onInspectDate,
+  onOpenManualAdd,
   onToast,
 }: OfficeAttendanceTabProps) {
   const { locale, t } = useI18n();
@@ -72,7 +75,8 @@ export function OfficeAttendanceTab({
   const activeSession = records.find((r) => r.checkOutAt === null) ?? null;
   const isStaleIncomplete =
     activeSession !== null && activeSession.businessDate !== todayKey;
-  const todayRecord = records.find((r) => r.businessDate === todayKey) ?? null;
+  const todayRecords = records.filter((r) => r.businessDate === todayKey);
+  const todayRecord = todayRecords[0] ?? null;
   const focusRecord = activeSession ?? todayRecord;
 
   const getRecordAdjustments = (recordId: string) =>
@@ -89,6 +93,10 @@ export function OfficeAttendanceTab({
   const dailyGroups = useMemo(
     () => groupOfficeByDate(records, adjustments, officeSchedules, todayKey),
     [records, adjustments, officeSchedules, todayKey],
+  );
+  const todaySummary = useMemo(
+    () => dailyGroups.find((g) => g.businessDate === todayKey) ?? null,
+    [dailyGroups, todayKey],
   );
   const availableMonths = useMemo(
     () => extractAvailableMonths(records, []),
@@ -234,7 +242,7 @@ export function OfficeAttendanceTab({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <button
                 type="button"
-                disabled={submitting || activeSession !== null || todayRecord !== null}
+                disabled={submitting || activeSession !== null}
                 onClick={() => void handleCheckIn()}
                 className="inline-flex items-center justify-center gap-2.5 px-6 py-3.5 rounded-2xl tf-gradient-bg text-white text-sm font-semibold shadow-[0_12px_26px_-8px_rgba(98,97,249,0.52)] hover:opacity-95 disabled:opacity-45 disabled:cursor-not-allowed transition-all min-h-[52px]"
               >
@@ -252,21 +260,38 @@ export function OfficeAttendanceTab({
               </button>
             </div>
 
-            {activeSession && !isStaleIncomplete && (
-              <p className="text-xs font-medium text-[#4F6BFF] dark:text-[#9CB0FF]">
-                {t.attendance.office.activeNotice
-                  .replace('{time}', formatVietnamTimeHHmm(activeSession.checkInAt))
-                  .replace(
-                    '{date}',
-                    formatVietnamShortDate(activeSession.businessDate, locale),
-                  )}
-              </p>
-            )}
-            {todayRecord && todayRecord.checkOutAt && (
-              <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                {t.attendance.office.completedNotice}
-              </p>
-            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="space-y-0.5">
+                {activeSession && !isStaleIncomplete && (
+                  <p className="text-xs font-medium text-[#4F6BFF] dark:text-[#9CB0FF]">
+                    {t.attendance.office.activeNotice
+                      .replace('{time}', formatVietnamTimeHHmm(activeSession.checkInAt))
+                      .replace(
+                        '{date}',
+                        formatVietnamShortDate(activeSession.businessDate, locale),
+                      )}
+                  </p>
+                )}
+                {!activeSession && todayRecords.some((r) => r.checkOutAt !== null) && (
+                  <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    {todayRecords.length > 1
+                      ? t.attendance.manual.todayMultipleNotice.replace(
+                          '{count}',
+                          String(todayRecords.length),
+                        )
+                      : t.attendance.office.completedNotice}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onOpenManualAdd}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F3F5FC] dark:bg-white/10 text-xs font-semibold text-[#4F6BFF] dark:text-[#9CB0FF] hover:bg-[#E7EBF8] dark:hover:bg-white/15 transition-colors whitespace-nowrap min-h-[38px]"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.attendance.manual.openBtn}</span>
+              </button>
+            </div>
           </div>
         </section>
 
@@ -279,6 +304,16 @@ export function OfficeAttendanceTab({
           </div>
 
           <dl className="mt-4 divide-y divide-slate-100 dark:divide-white/10 text-sm">
+            {todaySummary && todaySummary.sessionCount > 1 && (
+              <div className="flex items-center justify-between py-2.5 gap-3">
+                <dt className="text-[#7B8498] dark:text-slate-400">
+                  {t.attendance.wfh.todaySessionCount}
+                </dt>
+                <dd className="font-mono tabular-nums font-semibold text-[#4F6BFF] dark:text-[#9CB0FF]">
+                  {todaySummary.sessionCount}
+                </dd>
+              </div>
+            )}
             <div className="flex items-center justify-between py-2.5 gap-3">
               <dt className="text-[#7B8498] dark:text-slate-400">
                 {t.attendance.office.checkInTime}
@@ -302,7 +337,11 @@ export function OfficeAttendanceTab({
                 {t.attendance.office.standardDuration}
               </dt>
               <dd className="font-mono tabular-nums font-semibold text-[#172033] dark:text-white">
-                {focusCalc ? fmtDur(focusCalc.standardCompletedMinutes) : fmtDur(0)}
+                {todaySummary && todaySummary.sessionCount > 1
+                  ? fmtDur(todaySummary.standardCompletedMinutes)
+                  : focusCalc
+                    ? fmtDur(focusCalc.standardCompletedMinutes)
+                    : fmtDur(0)}
               </dd>
             </div>
             <div className="flex items-center justify-between py-2.5 gap-3">
@@ -310,7 +349,11 @@ export function OfficeAttendanceTab({
                 {t.attendance.office.actualDuration}
               </dt>
               <dd className="font-mono tabular-nums font-semibold text-[#172033] dark:text-white">
-                {focusCalc ? fmtDur(focusCalc.actualWorkedMinutes) : fmtDur(0)}
+                {todaySummary && todaySummary.sessionCount > 1
+                  ? fmtDur(todaySummary.actualWorkedMinutes)
+                  : focusCalc
+                    ? fmtDur(focusCalc.actualWorkedMinutes)
+                    : fmtDur(0)}
               </dd>
             </div>
             <div className="flex items-center justify-between py-2.5 gap-3">
@@ -318,7 +361,11 @@ export function OfficeAttendanceTab({
                 {t.attendance.office.breakExcluded}
               </dt>
               <dd className="font-mono tabular-nums font-medium text-[#7B8498] dark:text-slate-300">
-                {focusCalc ? fmtDur(focusCalc.breakExcludedMinutes) : fmtDur(0)}
+                {todaySummary && todaySummary.sessionCount > 1
+                  ? fmtDur(todaySummary.breakExcludedMinutes)
+                  : focusCalc
+                    ? fmtDur(focusCalc.breakExcludedMinutes)
+                    : fmtDur(0)}
               </dd>
             </div>
             <div className="flex items-center justify-between py-2.5 gap-3">
@@ -326,9 +373,11 @@ export function OfficeAttendanceTab({
                 {t.attendance.office.otBefore} / {t.attendance.office.otAfter}
               </dt>
               <dd className="font-mono tabular-nums font-medium text-[#4F6BFF] dark:text-[#9CB0FF]">
-                {focusCalc
-                  ? `${fmtDur(focusCalc.otBeforeMinutes)} / ${fmtDur(focusCalc.otAfterMinutes)}`
-                  : `${fmtDur(0)} / ${fmtDur(0)}`}
+                {todaySummary && todaySummary.sessionCount > 1
+                  ? `${fmtDur(todaySummary.otBeforeMinutes)} / ${fmtDur(todaySummary.otAfterMinutes)}`
+                  : focusCalc
+                    ? `${fmtDur(focusCalc.otBeforeMinutes)} / ${fmtDur(focusCalc.otAfterMinutes)}`
+                    : `${fmtDur(0)} / ${fmtDur(0)}`}
               </dd>
             </div>
             <div className="flex items-center justify-between py-2.5 gap-3">
@@ -336,7 +385,11 @@ export function OfficeAttendanceTab({
                 {t.attendance.office.totalOt}
               </dt>
               <dd className="font-mono tabular-nums font-bold text-[#4F6BFF] dark:text-[#9CB0FF]">
-                {focusCalc ? fmtDur(focusCalc.originalOtMinutes) : fmtDur(0)}
+                {todaySummary && todaySummary.sessionCount > 1
+                  ? fmtDur(todaySummary.originalOtMinutes)
+                  : focusCalc
+                    ? fmtDur(focusCalc.originalOtMinutes)
+                    : fmtDur(0)}
               </dd>
             </div>
             <div className="flex items-center justify-between py-2.5 gap-3">
@@ -344,7 +397,11 @@ export function OfficeAttendanceTab({
                 {t.attendance.office.missingStandard}
               </dt>
               <dd className="font-mono tabular-nums font-bold text-amber-700 dark:text-amber-400">
-                {focusCalc ? fmtDur(focusCalc.remainingMissingMinutes) : fmtDur(0)}
+                {todaySummary && todaySummary.sessionCount > 1
+                  ? fmtDur(todaySummary.remainingMissingMinutes)
+                  : focusCalc
+                    ? fmtDur(focusCalc.remainingMissingMinutes)
+                    : fmtDur(0)}
               </dd>
             </div>
           </dl>

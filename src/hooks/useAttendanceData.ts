@@ -6,10 +6,13 @@ import type {
   DayMarkerRecord,
   OfficeAttendanceRecord,
   OfficeScheduleVersion,
+  ReminderPreferences,
   WfhAttendanceRecord,
 } from '../db';
 import {
+  addManualOfficeSession,
   addManualOtAdjustment,
+  addManualWfhSession,
   correctOfficeRecord,
   correctWfhRecord,
   deleteDayMarker,
@@ -20,8 +23,10 @@ import {
   saveAppSettings,
   saveDayMarker,
   saveOfficeScheduleVersion,
+  saveReminderPreferences,
   wfhCheckIn,
   wfhCheckOut,
+  type ManualSessionInput,
   type RecordCorrectionInput,
   type ServiceResult,
 } from '../services/attendanceService';
@@ -46,6 +51,12 @@ export interface UseAttendanceDataResult {
   checkOutWfh: (
     recordId: string,
     note?: string,
+  ) => Promise<ServiceResult<WfhAttendanceRecord>>;
+  addOfficeManual: (
+    input: ManualSessionInput,
+  ) => Promise<ServiceResult<OfficeAttendanceRecord>>;
+  addWfhManual: (
+    input: ManualSessionInput,
   ) => Promise<ServiceResult<WfhAttendanceRecord>>;
   updateOfficeCorrection: (
     recordId: string,
@@ -72,6 +83,9 @@ export interface UseAttendanceDataResult {
   ) => Promise<ServiceResult<OfficeScheduleVersion>>;
   persistSettings: (
     record: Omit<AppSettingsRecord, 'id' | 'updatedAt' | 'officeSchedule'>,
+  ) => Promise<ServiceResult<AppSettingsRecord>>;
+  persistReminders: (
+    reminders: ReminderPreferences,
   ) => Promise<ServiceResult<AppSettingsRecord>>;
 }
 
@@ -234,6 +248,28 @@ export function useAttendanceData(): UseAttendanceDataResult {
     [reload],
   );
 
+  const addOfficeManual = useCallback(
+    async (input: ManualSessionInput) => {
+      const res = await addManualOfficeSession(input);
+      if (res.ok) {
+        await reload();
+      }
+      return res;
+    },
+    [reload],
+  );
+
+  const addWfhManual = useCallback(
+    async (input: ManualSessionInput) => {
+      const res = await addManualWfhSession(input);
+      if (res.ok) {
+        await reload();
+      }
+      return res;
+    },
+    [reload],
+  );
+
   const persistSettings = useCallback(
     async (record: Omit<AppSettingsRecord, 'id' | 'updatedAt' | 'officeSchedule'>) => {
       const res = await saveAppSettings(record);
@@ -244,6 +280,14 @@ export function useAttendanceData(): UseAttendanceDataResult {
     },
     [],
   );
+
+  const persistReminders = useCallback(async (reminders: ReminderPreferences) => {
+    const res = await saveReminderPreferences(reminders);
+    if (res.ok) {
+      setPersistedSettings(res.data);
+    }
+    return res;
+  }, []);
 
   return {
     isLoading,
@@ -259,6 +303,8 @@ export function useAttendanceData(): UseAttendanceDataResult {
     checkOutOffice,
     checkInWfh,
     checkOutWfh,
+    addOfficeManual,
+    addWfhManual,
     updateOfficeCorrection,
     updateWfhCorrection,
     createOtAdjustment,
@@ -267,5 +313,6 @@ export function useAttendanceData(): UseAttendanceDataResult {
     clearDayMarker,
     saveScheduleVersion,
     persistSettings,
+    persistReminders,
   };
 }

@@ -49,6 +49,16 @@ export interface CorrectionAuditEntry {
   reason: string;
 }
 
+export type SessionOrigin = 'live' | 'manual_addition';
+
+export interface ReminderPreferences {
+  checkInEnabled: boolean;
+  checkOutEnabled: boolean;
+  checkInTime: string; // HH:mm
+  checkOutTime: string; // HH:mm
+  followOfficeSchedule: boolean;
+}
+
 export interface OfficeAttendanceRecord {
   id: string;
   recordType: 'office';
@@ -60,6 +70,8 @@ export interface OfficeAttendanceRecord {
   checkOutAt: string | null;
   status: SessionRecordStatus;
   note: string;
+  /** Optional M5 origin marker; undefined on legacy records means original live check-in. */
+  origin?: SessionOrigin;
   createdAt: string;
   updatedAt: string;
   correctionHistory: CorrectionAuditEntry[];
@@ -76,6 +88,8 @@ export interface WfhAttendanceRecord {
   checkOutAt: string | null;
   status: SessionRecordStatus;
   note: string;
+  /** Optional M5 origin marker; undefined on legacy records means original live check-in. */
+  origin?: SessionOrigin;
   createdAt: string;
   updatedAt: string;
   correctionHistory: CorrectionAuditEntry[];
@@ -131,6 +145,8 @@ export interface AppSettingsRecord {
   workingDays: WeekdayKey[];
   /** Legacy M2 field retained read-only for compatibility after v3 migration. */
   officeSchedule?: OfficeScheduleConfig;
+  /** Optional M5 local attendance reminder preferences. */
+  reminders?: ReminderPreferences;
   updatedAt: string;
 }
 

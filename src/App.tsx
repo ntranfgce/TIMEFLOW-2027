@@ -3,10 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ToastHost } from './components/common/ToastHost';
 import { AppShell } from './components/layout/AppShell';
+import {
+  hideNativeSplashScreen,
+  registerAndroidBackButtonHandler,
+  syncNativeStatusBar,
+} from './platform/nativeLifecycle';
 import { useAttendanceData } from './hooks/useAttendanceData';
+import { useAttendanceReminders } from './hooks/useAttendanceReminders';
 import { useClock } from './hooks/useClock';
 import { useDatabaseInit } from './hooks/useDatabaseInit';
 import { useTheme } from './hooks/useTheme';
@@ -14,7 +20,10 @@ import { useToast } from './hooks/useToast';
 import { I18nProvider, useI18n } from './i18n';
 import { AttendancePage } from './pages/AttendancePage';
 import { CalendarPage } from './pages/CalendarPage';
-import { DashboardPage } from './pages/DashboardPage';
+import {
+  DashboardPage,
+  type CalendarJumpRequest,
+} from './pages/DashboardPage';
 import { SettingsPage } from './pages/SettingsPage';
 import {
   DEFAULT_OFFICE_SCHEDULE,
@@ -23,6 +32,7 @@ import {
   type PageId,
   type WeekdayKey,
 } from './types/navigation';
+import { normalizeReminderPreferences } from './utils/reminders';
 import {
   normalizeWorkingDays,
   resolveScheduleForDate,
@@ -32,7 +42,7 @@ import {
 import { getVietnamDateKey } from './utils/vietnamTime';
 
 function TimeflowWorkspace() {
-  const { language, t } = useI18n();
+  const { language, setLanguage, t } = useI18n();
   const now = useClock();
   const todayKey = getVietnamDateKey(now);
   const { appearance, setAppearance } = useTheme();
@@ -43,13 +53,44 @@ function TimeflowWorkspace() {
   const [activePage, setActivePage] = useState<PageId>('dashboard');
   const [activeAttendanceTab, setActiveAttendanceTab] =
     useState<AttendanceTabId>('office');
+  const [calendarJumpTarget, setCalendarJumpTarget] = useState<{
+    monthPrefix: string;
+    dateKey?: string;
+    highlight?: 'all' | 'incomplete' | 'review';
+    nonce: number;
+  } | null>(null);
   const [displayName, setDisplayName] = useState<string>('');
   const [workingDaysFallback, setWorkingDaysFallback] = useState<WeekdayKey[]>(
     DEFAULT_WORKING_DAYS,
   );
   const [hydratedSettings, setHydratedSettings] = useState(false);
 
-  // Hydrate persisted general preferences from IndexedDB v3 once loaded
+  const activePageRef = useRef<PageId>(activePage);
+  activePageRef.current = activePage;
+
+  // Initialize native Android shell helpers (no-op on Desktop Web).
+  useEffect(() => {
+    void hideNativeSplashScreen();
+    return registerAndroidBackButtonHandler({
+      getActivePage: () => activePageRef.current,
+      onNavigateDashboard: () => {
+        setCalendarJumpTarget(null);
+        setActivePage('dashboard');
+        window.scrollTo({ top: 0 });
+      },
+    });
+  }, []);
+
+  useEffect(() => {
+    const isDark =
+      appearance === 'dark' ||
+      (appearance === 'system' &&
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches));
+    void syncNativeStatusBar(isDark);
+  }, [appearance]);
+
+  // Hydrate persisted general preferences from IndexedDB v4 once loaded
   useEffect(() => {
     if (hydratedSettings || attendance.isLoading) {
       return;
@@ -77,6 +118,22 @@ function TimeflowWorkspace() {
     (r) => r.businessDate === todayKey,
   );
 
+  const currentReminders = normalizeReminderPreferences(
+    attendance.persistedSettings?.reminders,
+  );
+
+  useAttendanceReminders({
+    enabled: !attendance.isLoading,
+    prefs: currentReminders,
+    officeSchedules: attendance.officeSchedules,
+    officeRecords: attendance.officeRecords,
+    checkInTitle: t.settings.reminders.notifCheckInTitle,
+    checkInBody: t.settings.reminders.notifCheckInBody,
+    checkOutTitle: t.settings.reminders.notifCheckOutTitle,
+    checkOutBody: t.settings.reminders.notifCheckOutBody,
+    onFallbackToast: showToast,
+  });
+
   const handleSaveGeneralSettings = async () => {
     const res = await attendance.persistSettings({
       displayName: displayName.trim(),
@@ -100,6 +157,16 @@ function TimeflowWorkspace() {
     const res = await attendance.saveScheduleVersion(draft);
     if (res.ok) {
       showToast(t.settings.workingHours.scheduleSavedToast);
+    } else {
+      showToast(t.common.errors[res.error.code]);
+    }
+    return res;
+  };
+
+  const handleSaveReminders = async (next: typeof currentReminders) => {
+    const res = await attendance.persistReminders(next);
+    if (res.ok) {
+      showToast(t.settings.reminders.savedToast);
     } else {
       showToast(t.common.errors[res.error.code]);
     }
@@ -142,7 +209,29 @@ function TimeflowWorkspace() {
     }
   };
 
+  const [restoreHydrationNonce, setRestoreHydrationNonce] = useState(0);
+
+  const handleAfterRestore = async () => {
+    await attendance.reload();
+    setRestoreHydrationNonce((n) => n + 1);
+  };
+
+  // Re-sync all workspace settings state strictly after a completed full restore.
+  useEffect(() => {
+    if (restoreHydrationNonce === 0 || !attendance.persistedSettings) {
+      return;
+    }
+    setDisplayName(attendance.persistedSettings.displayName);
+    setWorkingDaysFallback(
+      normalizeWorkingDays(attendance.persistedSettings.workingDays),
+    );
+    setLanguage(attendance.persistedSettings.language);
+    setAppearance(attendance.persistedSettings.appearance);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restoreHydrationNonce]);
+
   const handleNavigate = (page: PageId) => {
+    setCalendarJumpTarget(null);
     setActivePage(page);
     window.scrollTo({ top: 0 });
   };
@@ -150,6 +239,14 @@ function TimeflowWorkspace() {
   const handleOpenAttendanceTab = (tab: AttendanceTabId) => {
     setActiveAttendanceTab(tab);
     setActivePage('attendance');
+    window.scrollTo({ top: 0 });
+  };
+
+  const handleOpenCalendar = (target?: CalendarJumpRequest) => {
+    if (target) {
+      setCalendarJumpTarget({ ...target, nonce: Date.now() });
+    }
+    setActivePage('calendar');
     window.scrollTo({ top: 0 });
   };
 
@@ -163,12 +260,13 @@ function TimeflowWorkspace() {
         <DashboardPage
           now={now}
           displayName={displayName}
+          isLoading={attendance.isLoading}
           officeSchedules={attendance.officeSchedules}
           officeRecords={attendance.officeRecords}
           wfhRecords={attendance.wfhRecords}
           adjustments={attendance.adjustments}
-          onNavigate={handleNavigate}
           onOpenAttendanceTab={handleOpenAttendanceTab}
+          onOpenCalendar={handleOpenCalendar}
         />
       )}
 
@@ -185,6 +283,8 @@ function TimeflowWorkspace() {
           onCheckOutOffice={attendance.checkOutOffice}
           onCheckInWfh={attendance.checkInWfh}
           onCheckOutWfh={attendance.checkOutWfh}
+          onAddOfficeManual={attendance.addOfficeManual}
+          onAddWfhManual={attendance.addWfhManual}
           onCorrectOffice={attendance.updateOfficeCorrection}
           onCorrectWfh={attendance.updateWfhCorrection}
           onAddAdjustment={attendance.createOtAdjustment}
@@ -202,8 +302,11 @@ function TimeflowWorkspace() {
           wfhRecords={attendance.wfhRecords}
           adjustments={attendance.adjustments}
           dayMarkers={attendance.dayMarkers}
+          jumpTarget={calendarJumpTarget}
           onSaveMarker={attendance.setDayMarker}
           onClearMarker={attendance.clearDayMarker}
+          onAddOfficeManual={attendance.addOfficeManual}
+          onAddWfhManual={attendance.addWfhManual}
           onCorrectOffice={attendance.updateOfficeCorrection}
           onCorrectWfh={attendance.updateWfhCorrection}
           onAddAdjustment={attendance.createOtAdjustment}
@@ -225,14 +328,22 @@ function TimeflowWorkspace() {
           onAppearanceChange={setAppearance}
           onSaveGeneralSettings={handleSaveGeneralSettings}
           onSaveScheduleVersion={handleSaveScheduleVersion}
+          reminders={currentReminders}
+          onSaveReminders={handleSaveReminders}
           onResetDefaults={handleResetDefaults}
           dbStatus={dbStatus}
+          officeRecords={attendance.officeRecords}
+          wfhRecords={attendance.wfhRecords}
+          adjustments={attendance.adjustments}
+          dayMarkers={attendance.dayMarkers}
           recordCounts={{
             office: attendance.officeRecords.length,
             wfh: attendance.wfhRecords.length,
             adjustments: attendance.adjustments.length,
             schedules: attendance.officeSchedules.length,
           }}
+          onAfterRestore={handleAfterRestore}
+          onToast={showToast}
         />
       )}
 

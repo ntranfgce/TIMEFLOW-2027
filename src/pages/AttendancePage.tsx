@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Building2, Globe, Laptop } from 'lucide-react';
+import { Building2, Globe, Laptop } from 'lucide-react';
+import { AttendanceAssistantCard } from '../components/attendance/AttendanceAssistantCard';
 import { DailyDetailModal } from '../components/attendance/DailyDetailModal';
+import { ManualSessionModal } from '../components/attendance/ManualSessionModal';
 import { OfficeAttendanceTab } from '../components/attendance/OfficeAttendanceTab';
 import { RecordDetailModal } from '../components/attendance/RecordDetailModal';
 import { WfhAttendanceTab } from '../components/attendance/WfhAttendanceTab';
@@ -8,24 +10,26 @@ import type {
   AttendanceAdjustmentRecord,
   OfficeAttendanceRecord,
   OfficeScheduleVersion,
+  RecordType,
   WfhAttendanceRecord,
 } from '../db';
 import { useI18n } from '../i18n';
 import type {
+  ManualSessionInput,
   RecordCorrectionInput,
   ServiceResult,
 } from '../services/attendanceService';
 import type { AttendanceTabId } from '../types/navigation';
-import { detectSessionOverlaps } from '../utils/attendanceCalc';
 import {
   groupOfficeByDate,
   groupOverlapsByDate,
   groupWfhByDate,
 } from '../utils/dailyHistory';
 import {
-  formatVietnamShortDate,
-  getVietnamDateKey,
-} from '../utils/vietnamTime';
+  buildAttendanceAssistantItems,
+  type AttendanceAssistantItem,
+} from '../utils/sessionValidation';
+import { getVietnamDateKey } from '../utils/vietnamTime';
 
 interface AttendancePageProps {
   now: Date;
@@ -44,6 +48,12 @@ interface AttendancePageProps {
   onCheckOutWfh: (
     recordId: string,
     note?: string,
+  ) => Promise<ServiceResult<WfhAttendanceRecord>>;
+  onAddOfficeManual: (
+    input: ManualSessionInput,
+  ) => Promise<ServiceResult<OfficeAttendanceRecord>>;
+  onAddWfhManual: (
+    input: ManualSessionInput,
   ) => Promise<ServiceResult<WfhAttendanceRecord>>;
   onCorrectOffice: (
     recordId: string,
@@ -74,13 +84,15 @@ export function AttendancePage({
   onCheckOutOffice,
   onCheckInWfh,
   onCheckOutWfh,
+  onAddOfficeManual,
+  onAddWfhManual,
   onCorrectOffice,
   onCorrectWfh,
   onAddAdjustment,
   onRemoveAdjustment,
   onToast,
 }: AttendancePageProps) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const todayKey = getVietnamDateKey(now);
   const [selectedRef, setSelectedRef] = useState<{
     type: 'office' | 'wfh';
@@ -90,6 +102,10 @@ export function AttendancePage({
     mode: 'office' | 'wfh';
     businessDate: string;
   } | null>(null);
+  const [manualModalTarget, setManualModalTarget] = useState<{
+    type: RecordType;
+    date: string;
+  } | null>(null);
 
   const selectedRecord =
     selectedRef === null
@@ -98,28 +114,52 @@ export function AttendancePage({
         ? officeRecords.find((r) => r.id === selectedRef.id) ?? null
         : wfhRecords.find((r) => r.id === selectedRef.id) ?? null;
 
-  const overlaps = detectSessionOverlaps(officeRecords, wfhRecords, now.getTime());
-  const latestOverlap = overlaps[0] ?? null;
+  const officeDailyGroups = useMemo(
+    () => groupOfficeByDate(officeRecords, adjustments, officeSchedules, todayKey),
+    [officeRecords, adjustments, officeSchedules, todayKey],
+  );
+  const officeDailyMap = useMemo(
+    () => new Map(officeDailyGroups.map((g) => [g.businessDate, g])),
+    [officeDailyGroups],
+  );
 
-  const officeDailyMap = useMemo(() => {
-    const groups = groupOfficeByDate(
-      officeRecords,
-      adjustments,
-      officeSchedules,
-      todayKey,
-    );
-    return new Map(groups.map((g) => [g.businessDate, g]));
-  }, [officeRecords, adjustments, officeSchedules, todayKey]);
-
-  const wfhDailyMap = useMemo(() => {
-    const groups = groupWfhByDate(wfhRecords, todayKey);
-    return new Map(groups.map((g) => [g.businessDate, g]));
-  }, [wfhRecords, todayKey]);
+  const wfhDailyGroups = useMemo(
+    () => groupWfhByDate(wfhRecords, todayKey),
+    [wfhRecords, todayKey],
+  );
+  const wfhDailyMap = useMemo(
+    () => new Map(wfhDailyGroups.map((g) => [g.businessDate, g])),
+    [wfhDailyGroups],
+  );
 
   const overlapsByDate = useMemo(
     () => groupOverlapsByDate(officeRecords, wfhRecords, now.getTime()),
     [officeRecords, wfhRecords, now],
   );
+
+  const assistantItems = useMemo(
+    () =>
+      buildAttendanceAssistantItems(
+        officeDailyGroups,
+        wfhDailyGroups,
+        overlapsByDate,
+      ),
+    [officeDailyGroups, wfhDailyGroups, overlapsByDate],
+  );
+
+  const handleInspectAssistantItem = (item: AttendanceAssistantItem) => {
+    if (item.recordType === 'both') {
+      setSelectedDaily({ mode: 'office', businessDate: item.dateKey });
+      return;
+    }
+    if (item.recordId) {
+      onTabChange(item.recordType);
+      setSelectedRef({ type: item.recordType, id: item.recordId });
+      return;
+    }
+    onTabChange(item.recordType);
+    setSelectedDaily({ mode: item.recordType, businessDate: item.dateKey });
+  };
 
   return (
     <div className="space-y-6">
@@ -177,26 +217,11 @@ export function AttendancePage({
         </button>
       </div>
 
-      {/* Non-destructive Office & WFH Overlap Warning */}
-      {latestOverlap && (
-        <div
-          role="alert"
-          className="rounded-2xl bg-sky-50 dark:bg-[#38BDF8]/10 border border-sky-200 dark:border-[#38BDF8]/30 px-4 py-3.5 flex items-start gap-3"
-        >
-          <AlertTriangle className="w-5 h-5 text-[#0284C7] dark:text-[#7DD3FC] shrink-0 mt-0.5" />
-          <div className="text-sm text-sky-950 dark:text-sky-100">
-            <div className="font-semibold">{t.attendance.overlapWarningTitle}</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-sky-900 dark:text-sky-200">
-              {t.attendance.overlapWarningDesc
-                .replace('{minutes}', String(latestOverlap.overlapMinutes))
-                .replace(
-                  '{date}',
-                  formatVietnamShortDate(latestOverlap.businessDate, locale),
-                )}
-            </p>
-          </div>
-        </div>
-      )}
+      {/* Contextual Attendance Assistant (reusing M2/M3 warnings) */}
+      <AttendanceAssistantCard
+        items={assistantItems}
+        onInspectItem={handleInspectAssistantItem}
+      />
 
       {activeTab === 'office' ? (
         <OfficeAttendanceTab
@@ -210,6 +235,9 @@ export function AttendancePage({
           onInspectDate={(businessDate) =>
             setSelectedDaily({ mode: 'office', businessDate })
           }
+          onOpenManualAdd={() =>
+            setManualModalTarget({ type: 'office', date: todayKey })
+          }
           onToast={onToast}
         />
       ) : (
@@ -222,11 +250,14 @@ export function AttendancePage({
           onInspectDate={(businessDate) =>
             setSelectedDaily({ mode: 'wfh', businessDate })
           }
+          onOpenManualAdd={() =>
+            setManualModalTarget({ type: 'wfh', date: todayKey })
+          }
           onToast={onToast}
         />
       )}
 
-      {selectedDaily && !selectedRecord && (
+      {selectedDaily && !selectedRecord && !manualModalTarget && (
         <DailyDetailModal
           mode={selectedDaily.mode}
           businessDate={selectedDaily.businessDate}
@@ -238,6 +269,27 @@ export function AttendancePage({
           onEditSession={(rec) =>
             setSelectedRef({ type: rec.recordType, id: rec.id })
           }
+          onAddSession={(businessDate, mode) =>
+            setManualModalTarget({ type: mode, date: businessDate })
+          }
+        />
+      )}
+
+      {manualModalTarget && (
+        <ManualSessionModal
+          initialType={manualModalTarget.type}
+          initialDate={manualModalTarget.date}
+          officeRecords={officeRecords}
+          wfhRecords={wfhRecords}
+          officeSchedules={officeSchedules}
+          referenceNowMs={now.getTime()}
+          onClose={() => setManualModalTarget(null)}
+          onAddOffice={onAddOfficeManual}
+          onAddWfh={onAddWfhManual}
+          onOpenExistingRecord={(rec) =>
+            setSelectedRef({ type: rec.recordType, id: rec.id })
+          }
+          onToast={onToast}
         />
       )}
 
