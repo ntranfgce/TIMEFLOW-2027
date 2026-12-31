@@ -1,0 +1,6 @@
+{
+  "name": "TIMEFLOW 2027",
+  "description": "Modern personal attendance application featuring live clock, dashboard, calendar, bilingual VI/EN support, and IndexedDB-ready architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

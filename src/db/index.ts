@@ -1,0 +1,35 @@
+export {
+  closeDatabase,
+  getActiveDatabaseConnection,
+  initializeDatabase,
+  requireDatabase,
+} from './database';
+export {
+  ALL_STORE_NAMES,
+  BASELINE_SCHEDULE_ID,
+  DATABASE_NAME,
+  DATABASE_SCHEMA_VERSION,
+  STORE_NAMES,
+  applySchemaMigrations,
+  buildMigratedBaselineSchedule,
+} from './schema';
+export type {
+  AppSettingsRecord,
+  AttendanceAdjustmentRecord,
+  AttendanceBreakSegment,
+  AttendanceRecord,
+  AttendanceStatus,
+  CorrectionAuditEntry,
+  DatabaseError,
+  DatabaseErrorCode,
+  DatabaseInitResult,
+  DatabaseReadyState,
+  DayMarkerKind,
+  DayMarkerRecord,
+  OfficeAttendanceRecord,
+  OfficeScheduleVersion,
+  RecordType,
+  SchemaMetaRecord,
+  SessionRecordStatus,
+  WfhAttendanceRecord,
+} from './types';
